@@ -50,7 +50,7 @@ class PlaylistRenameRepositoryTest {
         every { LiveTvFiles.lastModified(any(), any()) } returns 0L // expired even when present
         every { LiveTvFiles.list(any()) } returns emptyList()
         every { LiveTvFiles.readChunks<Any?>(any(), any(), any()) } returns null
-        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any(), any()) } answers {
             requests += firstArg<String>() to secondArg<String>()
             false
         }

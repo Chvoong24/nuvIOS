@@ -49,7 +49,7 @@ class PlaylistFailedLoadTest {
         every { LiveTvFiles.exists(any(), any()) } answers { saved }
         every { LiveTvFiles.writeText(any(), any(), any()) } answers { written += thirdArg<String>(); true }
         // The plain link and M3U links answer with a web page.
-        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any(), any()) } answers {
             if (arg<Boolean>(4)) throw NotAPlaylistException("a web page")
             true
         }

@@ -57,7 +57,7 @@ class PlaylistStreamFormatRepositoryTest {
         every { LiveTvFiles.exists(any(), any()) } answers { secondArg<String>() != "missing-addon.m3u" }
         every { LiveTvFiles.lastModified(any(), any()) } answers { System.currentTimeMillis() }
         every { LiveTvFiles.list(any()) } returns emptyList()
-        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { LiveTvFiles.download(any(), any(), any(), any(), any(), any(), any()) } answers {
             assertEquals(LiveTvDirs.EPG, secondArg<String>(), "Only forced built-in guides need the download facade")
             guideRequests += firstArg<String>()
             false // Successfully checked but unchanged, as in the user's report.

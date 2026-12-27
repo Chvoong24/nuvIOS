@@ -356,3 +356,55 @@ final class NativeRootTabTests: XCTestCase {
         XCTAssertTrue(coordinator.settingsCoordinator.path.isEmpty)
     }
 }
+
+@MainActor
+final class OfflineVpnPlaybackTests: XCTestCase {
+    func testOnlyExistingLocalFilesAreAllowedWithoutProtectedProxy() throws {
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "video", withExtension: "mp4"))
+        XCTAssertEqual(MPVPlayerViewController.protectedPlaybackURL(fixture.absoluteString, proxyAvailable: false), fixture.absoluteString)
+        XCTAssertEqual(MPVPlayerViewController.protectedPlaybackURL(fixture.path, proxyAvailable: false), fixture.path)
+        let missing = fixture.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        for source in [
+            missing.absoluteString, fixture.deletingLastPathComponent().absoluteString,
+            "file://remote.example/video.mp4", "https://example.invalid/video.mp4",
+            "http://127.0.0.1:8080/video", "lavf://https://example.invalid/video.mp4",
+            "smb://example.invalid/video.mp4"
+        ] {
+            XCTAssertNil(MPVPlayerViewController.protectedPlaybackURL(source, proxyAvailable: false), source)
+        }
+        XCTAssertEqual(
+            MPVPlayerViewController.protectedPlaybackURL("https://example.invalid/video.mp4", proxyAvailable: true),
+            "lavf://https://example.invalid/video.mp4"
+        )
+    }
+
+    func testLocalVideoAndSubtitlePlayWhileProtectedProxyIsUnavailable() async throws {
+        let bridge = MPVPlayerBridgeImpl()
+        let window = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first
+        )
+        let previousController = window.rootViewController
+        window.rootViewController = bridge.createPlayerViewController()
+        window.makeKeyAndVisible()
+        defer {
+            bridge.destroy()
+            window.rootViewController = previousController
+        }
+        let bundle = Bundle(for: Self.self)
+        let video = try XCTUnwrap(bundle.url(forResource: "video", withExtension: "mp4"))
+        let subtitle = try XCTUnwrap(bundle.url(forResource: "styled", withExtension: "ass"))
+        bridge.setPlaybackProxy(proxyUrl: nil, protectionRequired: true)
+        bridge.loadFile(url: video.absoluteString)
+        bridge.setSubtitleUrl(url: subtitle.absoluteString)
+        bridge.play()
+        for _ in 0..<300 {
+            if bridge.getProperty(name: "current-tracks/sub/codec") == "ass",
+               (Double(bridge.getProperty(name: "time-pos")) ?? 0) > 0 {
+                XCTAssertEqual(bridge.getErrorMessage(), "")
+                return
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("Local fixture did not play: \(bridge.getErrorMessage())")
+    }
+}

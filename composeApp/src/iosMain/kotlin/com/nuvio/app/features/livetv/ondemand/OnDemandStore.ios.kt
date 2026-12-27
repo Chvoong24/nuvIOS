@@ -497,6 +497,22 @@ internal actual object OnDemandStore {
         }
     }
 
+    actual fun savedCategories(playlistId: String, kind: VodKind): List<Pair<String, String>> = database.access { db ->
+        ensureSchema(db)
+        db.query(
+            "SELECT id, name FROM categories WHERE pl = ? AND kind = ? ORDER BY position",
+            listOf(playlistId, kind.key),
+        ) { row -> row.string(0).orEmpty() to row.string(1).orEmpty() }
+    }
+
+    actual fun hasTitles(playlistId: String, kind: VodKind): Boolean = database.access { db ->
+        ensureSchema(db)
+        db.query(
+            "SELECT 1 FROM items WHERE pl = ? AND kind = ? LIMIT 1",
+            listOf(playlistId, kind.key),
+        ) { it.int(0) }.isNotEmpty()
+    }
+
     actual fun categoryNames(playlistId: String, kind: VodKind): Map<String, String> = database.access { db ->
         ensureSchema(db)
         db.query(

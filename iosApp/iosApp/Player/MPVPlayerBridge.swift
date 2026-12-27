@@ -792,22 +792,17 @@ final class MPVPlayerViewController: UIViewController {
         clearPlaybackError()
 
         let videoURL: String
+        // A completed download is a real local file, not an HTTP stream or a
+        // loopback URL. Keep protection required for every network request.
+        let localOnly = playbackProtectionRequired && playbackProxyURL == nil
         if playbackProtectionRequired {
-            guard let proxyURL = playbackProxyURL,
-                  let routed = routedLavfURL(request.urlString) else {
+            guard let routed = routedLavfURL(request.urlString) else {
                 setPlaybackError("VPN protection is enabled, but this stream cannot use the protected HTTP/HTTPS route.")
-                isPlayerLoading = false
-                return
-            }
-            // File-local properties expire when loadfile replaces the current item.
-            guard mpv_set_property_string(mpv, "stream-lavf-o", "http_proxy=\(proxyURL)") >= 0 else {
-                setPlaybackError("The player could not configure the WireGuard proxy.")
                 isPlayerLoading = false
                 return
             }
             videoURL = routed
         } else {
-            setStringProperty("stream-lavf-o", "")
             videoURL = request.urlString
         }
 
@@ -827,21 +822,43 @@ final class MPVPlayerViewController: UIViewController {
             audioURL = nil
         }
 
+        // Do not follow remote references from a local file while the VPN is
+        // offline (e.g. a disguised playlist or a container with linked media).
+        let streamOptions: String
+        if playbackProtectionRequired, let proxyURL = playbackProxyURL {
+            streamOptions = "http_proxy=\(proxyURL)"
+        } else if localOnly {
+            streamOptions = "protocol_whitelist=file"
+        } else {
+            streamOptions = ""
+        }
+        guard mpv_set_property_string(mpv, "stream-lavf-o", streamOptions) >= 0,
+              mpv_set_property_string(mpv, "access-references", localOnly ? "no" : "yes") >= 0 else {
+            setPlaybackError("The player could not configure the playback route.")
+            isPlayerLoading = false
+            return
+        }
+
         let sanitizedHeaders = sanitizeRequestHeaders(request.requestHeaders)
         activeRequestHeaders = sanitizedHeaders
         applyRequestHeaders(sanitizedHeaders)
         // ClearKey keys for FFmpeg's DASH/MP4 demuxers; global like the headers, so set (or cleared) per file.
-        checkError(mpv_set_property_string(mpv, "demuxer-lavf-o", request.lavfOptions))
+        let demuxerOptions = localOnly
+            ? [request.lavfOptions, "protocol_whitelist=file"].filter { !$0.isEmpty }.joined(separator: ",")
+            : request.lavfOptions
+        guard mpv_set_property_string(mpv, "demuxer-lavf-o", demuxerOptions) >= 0 else {
+            setPlaybackError("The player could not configure the media demuxer.")
+            isPlayerLoading = false
+            return
+        }
         isPlayerLoading = true
         isPlayerEnded = false
         isFileLoaded = false
         applyAudioLanguagePreferences(preferredAudioLanguages)
         updatePacketBudget(newFile: true)
-        startupSubtitles = request.subtitles.compactMap { subtitle in
-            guard playbackProtectionRequired else { return subtitle }
-            guard let routed = routedLavfURL(subtitle.url) else { return nil }
-            return PluginSubtitle(url: routed, language: subtitle.language, name: subtitle.name, headers: subtitle.headers)
-        }
+        // Route subtitles when actually opened, using the current protection
+        // state. Avoid routing the same URL twice at startup.
+        startupSubtitles = request.subtitles
         command("loadfile", args: [videoURL, "replace"])
         if let audioUrl = audioURL {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -850,14 +867,37 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
-    private func routedLavfURL(_ value: String) -> String? {
-        guard let components = URLComponents(string: value),
-              let scheme = components.scheme?.lowercased() else {
-            return value.hasPrefix("/") ? value : nil
+    // Only existing regular local files qualify for the VPN-offline exception.
+    // Never treat a file URL with a remote authority or a loopback HTTP URL as local.
+    static func protectedPlaybackURL(_ value: String, proxyAvailable: Bool) -> String? {
+        let path: String?
+        if value.hasPrefix("/") && !value.hasPrefix("//") {
+            path = value
+        } else if let components = URLComponents(string: value),
+                  components.scheme?.lowercased() == "file",
+                  components.host?.isEmpty != false,
+                  components.user == nil, components.password == nil,
+                  components.port == nil, components.query == nil, components.fragment == nil,
+                  components.path.hasPrefix("/") {
+            path = components.path
+        } else {
+            path = nil
         }
-        if scheme == "file" { return value }
-        guard (scheme == "http" || scheme == "https"), components.host?.isEmpty == false else { return nil }
+        if let path {
+            let file = URL(fileURLWithPath: path)
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+            return value
+        }
+        guard proxyAvailable,
+              let components = URLComponents(string: value),
+              let scheme = components.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              components.host?.isEmpty == false else { return nil }
         return "lavf://\(value)"
+    }
+
+    private func routedLavfURL(_ value: String) -> String? {
+        Self.protectedPlaybackURL(value, proxyAvailable: playbackProxyURL != nil)
     }
 
     private func isViewportReadyForPlayback(queuedAtUptime: TimeInterval) -> Bool {
@@ -1110,6 +1150,7 @@ final class MPVPlayerViewController: UIViewController {
     /// copies (files named `autosync_*` next to `path`).
     func replaceExternalSubtitle(_ replacedUrl: String, path: String) {
         ProcessMemory.shared.record("replace-cc")
+        if playbackProtectionRequired && Self.protectedPlaybackURL(path, proxyAvailable: false) == nil { return }
         guard mpv != nil, isFileLoaded else {
             pendingSubtitleUrl = path
             return

@@ -197,6 +197,7 @@ internal object LiveTvCloudSync {
                 // Let the app finish opening before the first round.
                 delay(5_000)
                 if (tokenFor(authState.userId) == null) return
+                askBeforeMixing(authState.userId)
                 val switched = userId != authState.userId
                 // The Keychain profile list is shared by this installation. Require fresh
                 // consent after another account has used it, even across app restarts.
@@ -218,6 +219,20 @@ internal object LiveTvCloudSync {
             }
             AuthState.Loading -> Unit
         }
+    }
+
+    /**
+     * Signing out keeps the setup here. When another account signs in after that, its sync waits
+     * for an answer (see [decideFirstTime]) even if it was on here before: carrying on would save
+     * the last person's playlists into this account.
+     */
+    private fun askBeforeMixing(uid: String) {
+        val last = store.getString(KEY_LAST_USER)
+        if (last == uid) return
+        val owner = last ?: store.getString(KEY_BASE_USER)
+        // Turned off first: closing the app between the two must not leave it on.
+        if (owner != null && owner != uid) store.putBoolean(KEY_ENABLED + uid, false)
+        store.putString(KEY_LAST_USER, uid)
     }
 
     // ------------------------------------------------------------------ what the settings card does
@@ -906,6 +921,8 @@ internal object LiveTvCloudSync {
     private const val KEY_ENABLED = "cloud_enabled_"
     private const val KEY_DECLINED = "cloud_declined_"
     private const val KEY_BASE_USER = "cloud_base_user"
+    /** The account last signed in on this device: the setup here is that person's. */
+    private const val KEY_LAST_USER = "cloud_last_user"
     private const val KEY_LAST_SYNC = "cloud_last_sync"
     private const val KEY_LOCAL_HASH = "cloud_local_hash"
     /** The app version the last automatic backup was made on (one is made after each update). */

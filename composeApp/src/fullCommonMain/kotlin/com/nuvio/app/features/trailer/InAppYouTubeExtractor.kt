@@ -30,6 +30,7 @@ private data class YouTubeClient(
     val userAgent: String,
     val context: JsonObject,
     val priority: Int,
+    val fallback: Boolean = false,
 )
 
 private data class WatchConfig(
@@ -134,6 +135,27 @@ private val CLIENTS = listOf(
             "gl" to "US",
         ),
         priority = 2,
+    ),
+    // Fallback for Made-for-Kids / YouTube Kids videos where mobile clients omit direct URLs.
+    YouTubeClient(
+        key = "android_vr",
+        id = "28",
+        version = "1.60.19",
+        userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 " +
+            "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        context = jsonObjectOf(
+            "clientName" to "ANDROID_VR",
+            "clientVersion" to "1.60.19",
+            "deviceMake" to "Oculus",
+            "deviceModel" to "Quest 3",
+            "osName" to "Android",
+            "osVersion" to "12L",
+            "androidSdkVersion" to 32,
+            "hl" to "en",
+            "gl" to "US",
+        ),
+        priority = 3,
+        fallback = true,
     ),
 )
 
@@ -270,6 +292,14 @@ class InAppYouTubeExtractor {
         for (attempt in 0..1) {
             val previousCandidateCount = candidateCount()
             for (client in CLIENTS) {
+                // The fallback client is only needed if the primary clients have no usable candidate.
+                val hasUsableCandidate = if (progressiveMp4Only) {
+                    progressive.any { it.ext == "mp4" }
+                } else {
+                    progressive.isNotEmpty() || manifestUrls.isNotEmpty() ||
+                        (!singleUrl && adaptiveVideo.isNotEmpty() && adaptiveAudio.isNotEmpty())
+                }
+                if (client.fallback && hasUsableCandidate) continue
                 runCatching {
                 val playerResponse = fetchPlayerResponse(
                     apiKey = apiKey,

@@ -622,7 +622,7 @@ object SportsCatalog {
     fun withoutSmallMarks(s: String): String =
         if (s.none { it in SMALL }) s
         else s.replace(SMALL_RUN) { m -> if (plainOf(m.value).split(' ').filter { it.isNotBlank() }.all { it in SMALL_MARKS }) " " else m.value }
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(WHITE_SPACE_RUN, " ").trim()
 
     fun norm(s: String): String {
         val plain = SportsPlatform.foldAccents(plainSmall(joinInitials(s)))
@@ -691,6 +691,7 @@ object SportsCatalog {
     /** [term] (already normalized, no padding) as whole words in [normText] (from [norm]). */
     fun hasWord(normText: String, term: String): Boolean = term.isNotBlank() && normText.contains(" $term ")
 
+    private val WHITE_SPACE_RUN = Regex("\\s+")
     private val NOT_WORD = Regex("[^a-z0-9]+")
     private val SPACES = Regex(" +")
 
@@ -802,7 +803,7 @@ object SportsCatalog {
             // drop the club letters and "Handball" ("Toulouse v Montpellier", "Flensburg-Handewitt").
             nick?.let { n ->
                 strong += n
-                val core = n.replace(HANDBALL_BITS, " ").trim().replace(Regex(" +"), " ")
+                val core = n.replace(HANDBALL_BITS, " ").trim().replace(SPACES, " ")
                 if (core.length >= 4) strong += core
                 core.split(' ').filter { it.length >= 4 && it != core }.forEach { weak += it }
             }

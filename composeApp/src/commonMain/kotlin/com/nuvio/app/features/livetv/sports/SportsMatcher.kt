@@ -1,6 +1,5 @@
 package com.nuvio.app.features.livetv.sports
 
-import com.nuvio.app.isIos
 import com.nuvio.app.features.livetv.model.BackupOrder
 import com.nuvio.app.features.livetv.data.CatchupUrlBuilder
 import com.nuvio.app.features.livetv.data.EpgStore
@@ -11,6 +10,9 @@ import com.nuvio.app.features.livetv.player.LiveTvCatchup
 import com.nuvio.app.features.livetv.sports.SportsCatalog.hasWord
 import com.nuvio.app.features.livetv.sports.SportsCatalog.norm
 import kotlin.concurrent.Volatile
+
+// Made once: making a pattern is slow, and these were made again on every call.
+private val SPACE_RUN = Regex(" +")
 
 /**
  * Finds which of your channels show each game, in four ways (best first):
@@ -46,6 +48,8 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
         val channelRanking: BackupOrder.Ranking? = null,
         /** [channels] by key, when the caller already has it (saves building another one each search). */
         val byKey: Map<String, LiveChannel>? = null,
+        /** A persisted full cache may only be created from a finished guide read. */
+        val requireCompleteGuide: Boolean = false,
     )
 
     class Result(val matches: Map<String, List<ChannelMatch>>, val summary: String)
@@ -262,7 +266,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             )
         }
         val slotHits = if (!input.readGuide) guideSlots.map { emptyList() }
-            else if (input.onlyEventId != null) guideHitsBySlot(guideSlots, input.gentle, requireComplete = true)
+            else if (input.onlyEventId != null || input.requireCompleteGuide) guideHitsBySlot(guideSlots, input.gentle, requireComplete = true)
             else runCatching { guideHitsBySlot(guideSlots, input.gentle) }.getOrDefault(guideSlots.map { emptyList() })
         // A show's cleaned-up text, worked out once however many half-hours and channels it turns up in
         // (null: studio shows, replays and the like, which never count). Kept by a 64-bit fingerprint of
@@ -422,6 +426,9 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
                 val show = norm(p.title + " " + (p.episode ?: ""))
                 NowText(show, norm(p.title), hasWord(show, "disc golf"))
             }
+            // Whether a channel's show at this time reads as this sport: the same answer for every game
+            // of a league, so it's worked out once per league and channel, not again for each game.
+            val sportyShows = HashMap<String, HashMap<String, Boolean>>()
             val at = slot.minOf { it.startMs } + 20 * MINUTE
             // Your own channel for a network counts even when no channel is named like it (Sky
             // Sports F1 for "Apple TV"): nothing to look through, but the pick still applies.
@@ -437,6 +444,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             for (ev in slot) {
                 val league = SportsCatalog.league(ev.leagueId) ?: continue
                 val sporty = sportyByLeague.getOrPut(league.id) { (league.guideWords + SPORT_WORDS).map { norm(it).trim() } }
+                val sportyShow = sportyShows.getOrPut(league.id) { HashMap() }
                 for (b in ev.broadcasts) {
                     val n = networkKey(b)
                     input.settings.networkChannels[n]?.let { key -> add(ev.id, key, 75, MatchReason.YourChannel(b), onNow[key]) }
@@ -456,7 +464,9 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
                                 input.excludedGuideTitles.matches(p.title) -> 0
                                 // The guide says it's a different game: not this one.
                                 terms[ev.id]?.otherGame(showText!!) == true -> 0
-                                sporty.any { hasWord(nowText!!.title, it) } && SportsCatalog.NOT_LIVE_WORDS.none { hasWord(nowText!!.title, it) } ->
+                                sportyShow.getOrPut(ch.key) {
+                                    sporty.any { hasWord(nowText!!.title, it) } && SportsCatalog.NOT_LIVE_WORDS.none { hasWord(nowText!!.title, it) }
+                                } ->
                                     if (national) 62 else 52
                                 else -> 0
                             }
@@ -873,7 +883,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
 
     /** A channel name without "US:" and quality words, for comparing with show titles. */
     private fun nameNorm(name: String): String =
-        norm(name.replace(NAME_PREFIX, "")).replace(NAME_NOISE, " ").replace(Regex(" +"), " ")
+        norm(name.replace(NAME_PREFIX, "")).replace(NAME_NOISE, " ").replace(SPACE_RUN, " ")
 
     /**
      * Not a real broadcast of a game or show: a 24/7 channel, a block of 6 hours or more, or a
@@ -1338,10 +1348,7 @@ internal interface GuideSearch {
             EpgStore.range(fromMs, toMs, light, channels)
         // Two indexed rows a channel, instead of the 8 hours before [at] for every candidate channel.
         override fun showsOnAt(at: Long, channels: Collection<String>): Map<String, EpgProgram?> =
-            // iOS nowNext reads a six-hour window to find the next programme. Network matching
-            // only needs the programme on at one instant, not every future programme.
-            if (isIos) range(at, at + 1, light = true, channels = channels).mapValues { (_, l) -> l.firstOrNull() }
-            else runCatching { EpgStore.nowNext(channels, at).mapValues { it.value.now } }
+            runCatching { EpgStore.nowNext(channels, at).mapValues { it.value.now } }
                 .getOrElse { range(at, at + 1, light = true, channels = channels).mapValues { (_, l) -> l.firstOrNull() } }
         override fun scanListings(fromMs: Long, toMs: Long, minStopMs: Long, requireComplete: Boolean, onRow: (String, Long, Long, String, String?, String?) -> Unit) =
             EpgStore.scanListings(fromMs, toMs, minStopMs, requireComplete, onRow)

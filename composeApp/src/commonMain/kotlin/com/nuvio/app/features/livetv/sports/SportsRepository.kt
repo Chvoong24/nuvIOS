@@ -1,6 +1,7 @@
 package com.nuvio.app.features.livetv.sports
 
 import com.nuvio.app.core.concurrent.backgroundRefreshPause
+import com.nuvio.app.isIos
 import com.nuvio.app.isLowMemoryIosDevice
 import com.nuvio.app.features.livetv.AppSettled
 import com.nuvio.app.features.livetv.home.HomeLiveRow
@@ -23,6 +24,7 @@ import com.nuvio.app.features.livetv.model.filterOrSame
 import com.nuvio.app.features.livetv.parental.ParentalControls
 import com.nuvio.app.features.livetv.player.LiveTvPlayback
 import kotlinx.atomicfu.atomic
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
@@ -74,6 +76,9 @@ import nuvio.composeapp.generated.resources.livetv_sports_afcon_qualified_finals
 import nuvio.composeapp.generated.resources.livetv_sports_afcon_qualified_hosts
 import nuvio.composeapp.generated.resources.livetv_sports_standings_group
 import org.jetbrains.compose.resources.getString
+
+// Made once: making a pattern is slow, and these were made again on every call.
+private val NOT_FILE_SAFE = Regex("[^a-zA-Z0-9]+")
 
 /**
  * Everything behind the Sports hub: today's games from ESPN (refreshed every 30 seconds while
@@ -547,7 +552,8 @@ internal object SportsRepository {
     fun findChannelsNow(ev: SportsEvent) {
         if (ev.state == GameState.POST || !ev.hasTime) return
         if (ev.startMs > LiveTvClock.nowMs() + SportsMatcher.AHEAD_MS) return
-        if (!_matches.value[ev.id].isNullOrEmpty()) return
+        if (!_matches.value[ev.id].isNullOrEmpty() && lastMatchAt > 0L &&
+            LiveTvClock.nowMs() - lastMatchAt < SAFETY_ROUND) return
         if (findJobs[ev.id]?.isActive == true) return
         findJobs[ev.id] = scope.launch {
             var round = 0
@@ -1891,12 +1897,18 @@ internal object SportsRepository {
             val saved = LiveTvFiles.readSmall(DIR, "matches.json")
             if (saved != null) {
                 val all = liveRepo.allDisplayChannels.first { it.isNotEmpty() }
-                runCatching { restoreMatches(saved, all) }
+                val profile = prefs.activeProfileGeneration
+                val live = prefs.currentSettings()
+                val user = prefs.currentUserState()
+                val resolved = SportsPickedChannels.resolve(SportsSettings.fromJson(prefs.sportsSettingsNow()), all)
+                val eligible = matchingChannels(all, live, user, resolved)
+                runCatching { restoreMatches(saved, eligible, resolved.blocked, profile) }
             }
             val pendingWrite = synchronized(publishLock) {
                 initialMatchesRead = true
                 recentSearches.isNotEmpty() || fullMatchesPublished
             }
+            initialMatchesReady.value = true
             if (pendingWrite) runCatching { saveMatches() }
         }
         // Not before the saved games are read: a search with no games found nothing, then ran again.
@@ -1955,6 +1967,9 @@ internal object SportsRepository {
                 if (!foreground.value && viewers.value == 0) { matchMissed = true; return@collect }
                 awaitNotWatching()
             }
+            val canReuse = lastFullKey == null && !picked
+            if (canReuse && isIos && !initialMatchesReady.value)
+                withTimeoutOrNull(2_000) { initialMatchesReady.first { it } }
             lastFullKey = key
             lastFullKick = kick
             lastFullAt = LiveTvClock.nowMs()
@@ -1964,11 +1979,13 @@ internal object SportsRepository {
             val why = kickReason ?: "games, channels or settings changed"
             kickReason = null
             val t0 = LiveTvClock.nowMs()
-            runCatching { runMatch() }.onFailure { LiveTvLoadReport.add("Sports matching failed (${it.message?.take(120) ?: it::class.simpleName})") }
+            val snapshot = runCatching { runMatch(allowReuse = canReuse) }.onFailure {
+                LiveTvLoadReport.add("Sports matching failed (${it.message?.take(120) ?: it::class.simpleName})")
+            }.getOrNull()
             val took = LiveTvClock.nowMs() - t0
             if (took > 2_000) LiveTvLoadReport.add("Sports matching took ${LiveTvLoadReport.seconds(took)} s (page open: ${viewers.value > 0}; for: $why)")
             lastMatchAt = LiveTvClock.nowMs()
-            runCatching { saveMatches() }
+            runCatching { saveMatches(snapshot) }
         }
     }
 
@@ -1994,7 +2011,11 @@ internal object SportsRepository {
     }
 
     private val saveMatchLock = SynchronizedObject()
-    private fun saveMatches() = synchronized(saveMatchLock) {
+    private const val MATCH_STATE_FILE = "match_state_v1.json"
+    private const val MATCH_STATE_MAX_BYTES = 4 * 1024 * 1024
+    @Volatile private var restoredSnapshot: SportsMatchSnapshot? = null
+
+    private fun saveMatches(snapshot: SportsMatchSnapshot? = null) = synchronized(saveMatchLock) {
         if (!initialMatchesRead) return@synchronized
         val arr = JSONArray()
         for ((id, list) in _matches.value) {
@@ -2003,15 +2024,43 @@ internal object SportsRepository {
             list.forEach { m ->
                 items.put(JSONObject().put("k", m.channel.key).put("s", m.score).put("h", m.how.englishText()).put("hr", m.how.encode())
                     .put("q", m.quality ?: JSONObject.NULL).put("c", m.catchup)
-                    .also { row -> m.guideEvidenceTitle?.let { row.put("guideTitle", it) } })
+                    .also { row ->
+                        m.guideEvidenceTitle?.let { row.put("guideTitle", it) }
+                        if (isIos && snapshot != null) m.program?.let {
+                            // Only the evidence/timing is needed on a cached channel match.
+                            row.put("program", Json.encodeToString(EpgProgram.serializer(),
+                                it.copy(description = it.description?.take(512), people = emptyList())))
+                        }
+                    })
             }
             arr.put(o.put("m", items))
         }
-        LiveTvFiles.writeSmall(DIR, "matches.json", arr.toString())
+        val text = arr.toString()
+        LiveTvFiles.writeSmall(DIR, "matches.json", text)
+        // Metadata and matches are linked by a digest: an interrupted write or later manual
+        // search cannot accidentally validate a different set of matches.
+        val encoded = snapshot?.copy(matchesDigest = SportsMatchDigest().add(text).value())?.let {
+            Json.encodeToString(SportsMatchSnapshot.serializer(), it)
+        }
+        if (encoded != null && encoded.encodeToByteArray().size <= MATCH_STATE_MAX_BYTES) {
+            LiveTvFiles.writeSmall(DIR, MATCH_STATE_FILE, encoded)
+        } else if (LiveTvFiles.exists(DIR, MATCH_STATE_FILE)) {
+            LiveTvFiles.delete(DIR, MATCH_STATE_FILE)
+        }
     }
 
-    private fun restoreMatches(text: String, all: List<LiveChannel>) {
+    private fun restoreMatches(text: String, all: List<LiveChannel>, blocked: Set<String>, profileGeneration: Long) {
         val arr = JSONArray(text)
+        val candidate = if (isIos) runCatching {
+            if (LiveTvFiles.size(DIR, MATCH_STATE_FILE) !in 1L..MATCH_STATE_MAX_BYTES.toLong() ||
+                LiveTvClock.nowMs() - LiveTvFiles.lastModified(DIR, MATCH_STATE_FILE) !in 0..SPORTS_MATCH_CACHE_MS) null
+            else LiveTvFiles.readSmall(DIR, MATCH_STATE_FILE)?.let { raw ->
+                Json.decodeFromString(SportsMatchSnapshot.serializer(), raw)
+            }?.takeIf {
+                it.matchesDigest == SportsMatchDigest().add(text).value() &&
+                    LiveTvClock.nowMs() - it.madeAt in 0..SPORTS_MATCH_CACHE_MS
+            }
+        }.getOrNull() else null
         // Only the channels last time's games used, not a lookup of every channel.
         val wanted = HashSet<String>()
         for (i in 0 until arr.length()) {
@@ -2028,16 +2077,23 @@ internal object SportsRepository {
             for (j in 0 until items.length()) {
                 val it = items.getJSONObject(j)
                 val ch = chans[it.getString("k")] ?: continue
+                if ("${o.getString("id")}|${ch.key}" in blocked) continue
                 val how = it.optString("hr").takeIf { hr -> hr.isNotEmpty() }?.let(MatchReason::decode)
                     ?: MatchReason.fromEnglish(it.optString("h"))
                 val title = if (!it.isNull("guideTitle")) it.getString("guideTitle") else how.guideEvidenceTitle(null)
-                list += ChannelMatch(ch, it.getInt("s"), how, null, if (it.isNull("q")) null else it.getString("q"), it.optBoolean("c"), title)
+                val program = it.optString("program").takeIf { raw -> candidate != null && raw.isNotEmpty() }?.let { raw ->
+                    runCatching { Json.decodeFromString(EpgProgram.serializer(), raw) }.getOrNull()
+                }
+                list += ChannelMatch(ch, it.getInt("s"), how, program, if (it.isNull("q")) null else it.getString("q"), it.optBoolean("c"), title)
             }
             if (list.isNotEmpty()) out[o.getString("id")] = list
         }
+        val expectedRows = (0 until arr.length()).sumOf { arr.getJSONObject(it).getJSONArray("m").length() }
         synchronized(publishLock) {
-            if (!fullMatchesPublished && out.isNotEmpty()) {
+            if (!fullMatchesPublished && out.isNotEmpty() && profileGeneration == prefs.activeProfileGeneration) {
                 _matches.update { current -> restoreUnsearchedMatches(out, current, recentSearches.keys) }
+                // Only a complete, unmodified restored set may validate a saved full search.
+                if (recentSearches.isEmpty() && out.values.sumOf { it.size } == expectedRows) restoredSnapshot = candidate
                 LiveTvLoadReport.add("Sports: read last time's channels for ${out.size} games while matching again")
             }
         }
@@ -2062,6 +2118,7 @@ internal object SportsRepository {
     private val recentSearches = LinkedHashMap<String, Long>()
     private var searchSequence = 0L
     @Volatile private var initialMatchesRead = false
+    private val initialMatchesReady = MutableStateFlow(false)
     private var fullMatchesPublished = false
     private val publishLock = SynchronizedObject()
     private val manualSearch = Mutex()
@@ -2103,7 +2160,41 @@ internal object SportsRepository {
         }
     }
 
-    private suspend fun runMatch(quickOnly: Boolean = false) = withContext(Dispatchers.Default) {
+    /**
+     * A stable cache key uses the stored guide content fingerprint, not the in-process generation
+     * counter. Include visibility, real matching rules, today/time window and event identities.
+     * Scores and clocks are deliberately absent.
+     */
+    private fun matchStamp(
+        channels: List<LiveChannel>, live: LiveTvSettings, user: LiveUserState,
+        rules: SportsSettings, mine: SportsFollows, now: Long,
+    ): Long? {
+        val guide = runCatching { EpgStore.fingerprint() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val d = SportsMatchDigest().add(guide).add(prefs.activeProfile.value).add(dayStart(0))
+            .add(now / SPORTS_MATCH_CACHE_MS).add(live.epgOffsetMinutes)
+            .add(rules.toJson()).add(mine.toJson()).add(BackupOrder.ranking(live))
+            .add(user.channelQuality.hashCode()).add(channels.size)
+        for (ch in channels) d.add(ch.key).add(ch.name).add(ch.groupId).add(ch.group).add(ch.number)
+            .add(ch.catchup).add(ch.stalker != null)
+        // Data underlying guide/event deduplication: do not depend on whether guide-only cards
+        // have already been reconstructed after launching.
+        val inputs = listOf(leagueData.value, weekData.value, fixtureData.value, tsdbData.value,
+            aheadData.value, scheduleData.value, lookedUp.value)
+        for (input in inputs) {
+            val relevant = input.values.asSequence().flatMap { it.events.asSequence() }
+                .filter { it.startMs in (now - 12 * HOUR)..(now + SportsMatcher.AHEAD_MS + HOUR) ||
+                    it.id in rules.eventChannels || it.leagueId in rules.leagueChannels }
+                .sortedBy { it.id }.toList()
+            d.add(relevant.size)
+            relevant.forEach { d.event(it) }
+        }
+        val listings = tvData.value.filter { it.startMs in (now - DAY)..(now + SportsMatcher.AHEAD_MS + 3 * HOUR) }
+        d.add(listings.size)
+        listings.forEach { d.add(it.name).add(it.startMs).add(it.channels.hashCode()) }
+        return d.value()
+    }
+
+    private suspend fun runMatch(quickOnly: Boolean = false, allowReuse: Boolean = false): SportsMatchSnapshot? = withContext(Dispatchers.Default) {
         val requested = synchronized(publishLock) { recentSearches.toMap() }
         val live = prefs.currentSettings()
         val ranking = BackupOrder.ranking(live)
@@ -2112,7 +2203,7 @@ internal object SportsRepository {
         val saved = settings.value
         val s = SportsPickedChannels.resolve(saved, all)
         val channels = matchingChannels(all, live, user, s)
-        if (channels.isEmpty()) return@withContext
+        if (channels.isEmpty()) return@withContext null
         _matching.value = true
         try {
             val now = LiveTvClock.nowMs()
@@ -2121,6 +2212,35 @@ internal object SportsRepository {
             val excluded = SportsGuideTitleExclusions(f.excludedGuideTitles)
             val guideLeagues = SportsCatalog.all.filter { it.guideOnly }
             val keys = channels.associateBy { it.key }
+            val profile = prefs.activeProfile.value
+            val generation = liveRepo.guideGeneration.value
+            val stamp = if (isIos && !quickOnly) matchStamp(channels, live, user, s, f, now) else null
+            if (allowReuse && isIos && stamp != null) {
+                val cached = restoredSnapshot
+                restoredSnapshot = null
+                if (cached != null && cached.reusable(stamp, now, cached.matchesDigest) &&
+                    cached.days.map { it.start }.toSet() == (-1..1).map { dayStart(it) }.toSet() &&
+                    cached.days.all { d -> d.candidates.all { it.channel in keys } } &&
+                    _matches.value.values.all { rows -> rows.all { it.channel.key in keys } }) {
+                    val restored = cached.days.associate { d -> d.start to d.candidates.map { it.restore() } }
+                    val reused = synchronized(publishLock) {
+                        if (recentSearches.isNotEmpty() || fullMatchesPublished ||
+                            profile != prefs.activeProfile.value || generation != liveRepo.guideGeneration.value ||
+                            all !== liveRepo.allDisplayChannels.value || user != prefs.currentUserState() ||
+                            settings.value != saved || follows.value != f) false
+                        else {
+                            guideCandidates.value = restored
+                            fullMatchesPublished = true
+                            true
+                        }
+                    }
+                    if (reused) {
+                        LiveTvLoadReport.add("Sports: reused unchanged full match for ${_matches.value.size} games")
+                        rebuildLiveScores()
+                        return@withContext cached
+                    }
+                }
+            }
             // Channels found from names, listed networks and your picks go on game cards before
             // the much longer guide search. Channel names (event channels like "SMU @ Notre Dame")
             // are looked for in every game, since that's quick and such channels rarely have
@@ -2142,7 +2262,7 @@ internal object SportsRepository {
                     rebuildLiveScores()
                 }
             }
-            if (quickOnly) return@withContext
+            if (quickOnly) return@withContext null
             val days = HashMap<Long, List<SportsMatcher.GuideCandidate>>()
             for (offset in -1..1) {
                 val start = dayStart(offset)
@@ -2169,6 +2289,7 @@ internal object SportsRepository {
                     // Nobody is looking at the Sports page: take short breaks so the phone stays smooth.
                     excludedGuideTitles = excluded,
                     gentle = viewers.value == 0,
+                    requireCompleteGuide = stamp != null,
                     channelRanking = ranking,
                     byKey = keys,
                 )
@@ -2184,6 +2305,18 @@ internal object SportsRepository {
             }
             LiveTvLoadReport.add(result.summary)
             rebuildLiveScores()
+            // Save only a completed, bounded snapshot for the iOS cache. If inputs changed while
+            // matching, leave the matches usable but don't claim they are fully up to date.
+            val same = isIos && stamp != null && generation == liveRepo.guideGeneration.value &&
+                profile == prefs.activeProfile.value && all === liveRepo.allDisplayChannels.value &&
+                live == prefs.currentSettings() && settings.value == saved && follows.value == f &&
+                user == prefs.currentUserState() && matchStamp(channels, live, user, s, f, now) == stamp &&
+                synchronized(publishLock) { recentSearches == requested }
+            if (same && days.values.sumOf { it.size } in 1..12_000 && result.matches.isNotEmpty()) {
+                SportsMatchSnapshot(stamp!!, LiveTvClock.nowMs(), days.map { (day, candidates) ->
+                    CachedGuideDay(day, candidates.map { CachedGuideCandidate.from(it) })
+                })
+            } else null
         } finally {
             _matching.value = false
         }
@@ -2883,7 +3016,7 @@ internal object SportsRepository {
     /** The ESPN (US Eastern) dates for yesterday, today and tomorrow. */
     private fun espnDays(now: Long): List<String> = listOf(now - DAY, now, now + DAY).map { SportsDates.dayKey(it) }
 
-    private fun safe(id: String) = id.replace(Regex("[^a-zA-Z0-9]+"), "_")
+    private fun safe(id: String) = id.replace(NOT_FILE_SAFE, "_")
 
     /** Racing series with a drivers' table on ESPN. */
     private val RACING_TABLES = setOf("racing/f1", "racing/nascar-premier", "racing/nascar-secondary", "racing/nascar-truck", "racing/irl")

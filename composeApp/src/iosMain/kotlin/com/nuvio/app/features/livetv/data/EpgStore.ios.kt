@@ -258,7 +258,9 @@ internal actual object EpgStore {
                     "SELECT rowid, ch, start, stop, title, descr, cat FROM programs " +
                         "WHERE start >= ? AND start < ? AND stop > ? " +
                         "AND (start > ? OR (start = ? AND rowid > ?)) ORDER BY start, rowid LIMIT $EPG_SCAN_PAGE",
-                    listOf(fromMs, toMs, minStopMs, lastStart, lastStart, lastRow),
+                    // Move the indexed lower bound forward with the cursor, otherwise SQLite
+                    // may re-scan every preceding page before applying the OR condition.
+                    listOf(maxOf(fromMs, lastStart), toMs, minStopMs, lastStart, lastStart, lastRow),
                 ) { row ->
                     ListingRow(
                         rowId = row.long(0),
@@ -285,11 +287,46 @@ internal actual object EpgStore {
 
     actual fun nowNext(channels: Collection<String>, nowMs: Long): Map<String, NowNext> {
         if (channels.isEmpty()) return emptyMap()
-        val window = range(nowMs, nowMs + 6 * 60 * 60 * 1000L, light = true, channels = channels)
-        return window.mapValues { (_, programs) ->
-            val now = programs.firstOrNull { nowMs >= it.startMs && nowMs < it.stopMs }
-            val next = programs.firstOrNull { it.startMs >= (now?.stopMs ?: nowMs) }
-            NowNext(now, next)
+        // Like Android, seek directly in the (ch, start) index rather than loading hours of rows.
+        // Batch keys so Kotlin/Native does not prepare two statements for every channel.
+        return readWithRetry(emptyMap()) {
+            database.access { db ->
+                ensureSchema(db)
+                val out = HashMap<String, NowNext>()
+                val sourceIdentities = HashMap<String, String>()
+                fun program(row: IosSqliteRow, offset: Int): EpgProgram? {
+                    if (row.isNull(offset)) return null
+                    return EpgProgram(
+                        startMs = row.long(offset),
+                        stopMs = row.long(offset + 1),
+                        title = row.string(offset + 2).orEmpty(),
+                        episode = row.string(offset + 3),
+                        icon = row.string(offset + 4),
+                        stalkerProgramId = row.string(offset + 5),
+                        stalkerArchiveAvailable = row.int(offset + 6) != 0,
+                        stalkerSourceIdentity = row.string(offset + 7)?.let { sourceIdentities.getOrPut(it) { it } },
+                    )
+                }
+                val columns = listOf("start", "stop", "title", "ep", "icon", "stalker_program", "stalker_archive", "stalker_source")
+                val selected = columns.joinToString(",") { "cur.$it" } + "," + columns.joinToString(",") { "nxt.$it" }
+                for (part in channels.distinct().chunked(400)) {
+                    val values = part.joinToString(",") { "(?)" }
+                    db.forEachRow(
+                        "WITH requested(ch) AS (VALUES $values) " +
+                            "SELECT r.ch,$selected FROM requested r " +
+                            "LEFT JOIN programs cur ON cur.rowid = (SELECT p.rowid FROM programs p " +
+                            "WHERE p.ch = r.ch AND p.start >= ? AND p.start <= ? AND p.stop > ? ORDER BY p.start DESC LIMIT 1) " +
+                            "LEFT JOIN programs nxt ON nxt.rowid = (SELECT p.rowid FROM programs p " +
+                            "WHERE p.ch = r.ch AND p.start >= COALESCE(cur.stop, ?) ORDER BY p.start LIMIT 1)",
+                        part + listOf(nowMs - MAX_SHOW_MS, nowMs, nowMs, nowMs),
+                    ) { row ->
+                        val current = program(row, 1)
+                        val next = program(row, 1 + columns.size)
+                        if (current != null || next != null) out[row.string(0).orEmpty()] = NowNext(current, next)
+                    }
+                }
+                out
+            }
         }
     }
 

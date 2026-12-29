@@ -1,5 +1,9 @@
 package com.nuvio.app.features.livetv.sports
 
+private val WHITE_SPACE_RUN = Regex("\\s+")
+
+private val EMPTY_BRACKETS = Regex("[(\\[{]\\s*[)\\]}]")
+
 /**
  * A channel's name split into its provider tags and the plain name, for the game page's rows:
  * "UK: TNT SPORTS 1 4K 3840P" -> (["UK"], "TNT SPORTS 1"). Short codes (up to 3 letters, or a
@@ -66,8 +70,8 @@ internal object ChannelNameTags {
             }
         }
         val out = kept.joinToString(" ")
-            .replace(Regex("[(\\[{]\\s*[)\\]}]"), " ")      // brackets left empty
-            .replace(Regex("\\s+"), " ")
+            .replace(EMPTY_BRACKETS, " ")      // brackets left empty
+            .replace(WHITE_SPACE_RUN, " ")
             .trim { it in EDGE }
         return if (out.count { it.isLetterOrDigit() } >= 2) out else name.trim()
     }

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.livetv.sports
 
+import com.nuvio.app.isIos
 import com.nuvio.app.features.livetv.model.BackupOrder
 import com.nuvio.app.features.livetv.data.CatchupUrlBuilder
 import com.nuvio.app.features.livetv.data.EpgStore
@@ -450,7 +451,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
                             val score = when {
                                 ev.id !in discIds && nowText != null && nowText.disc -> 0
                                 ev.id in cardSearch && (nonFightBroadcast(norm(ch.name)) || showText?.let(::nonFightBroadcast) == true) -> 0
-                                otherNumberedCard(cardSearch[ev.id], norm(ch.name)) || otherNumberedCard(cardSearch[ev.id], showText) -> 0
+                                cardSearch[ev.id] != null && (otherNumberedCard(cardSearch[ev.id], norm(ch.name)) || otherNumberedCard(cardSearch[ev.id], showText)) -> 0
                                 p == null -> if (keys.size < 400 && national) 45 else 0
                                 input.excludedGuideTitles.matches(p.title) -> 0
                                 // The guide says it's a different game: not this one.
@@ -519,7 +520,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             } else out[eventId] = ranked.take(40)
         }
         // Events that run for days (golf, race weekends): what was looked for and found, for the report.
-        val multi = teamEvents.filter { it.id in noStart }.joinToString(" | ") { ev ->
+        val multi = if (!input.readGuide) "" else teamEvents.filter { it.id in noStart }.joinToString(" | ") { ev ->
             val t = terms[ev.id]
             "${ev.title.take(32)}: looked for ${t?.leagueWords?.joinToString("/")}, " +
                 "channels named like that ${names.count { (_, nn) -> t?.leagueInName(nn) == true }}, channels found (names + guide) ${out[ev.id]?.size ?: 0}"
@@ -1337,7 +1338,10 @@ internal interface GuideSearch {
             EpgStore.range(fromMs, toMs, light, channels)
         // Two indexed rows a channel, instead of the 8 hours before [at] for every candidate channel.
         override fun showsOnAt(at: Long, channels: Collection<String>): Map<String, EpgProgram?> =
-            runCatching { EpgStore.nowNext(channels, at).mapValues { it.value.now } }
+            // iOS nowNext reads a six-hour window to find the next programme. Network matching
+            // only needs the programme on at one instant, not every future programme.
+            if (isIos) range(at, at + 1, light = true, channels = channels).mapValues { (_, l) -> l.firstOrNull() }
+            else runCatching { EpgStore.nowNext(channels, at).mapValues { it.value.now } }
                 .getOrElse { range(at, at + 1, light = true, channels = channels).mapValues { (_, l) -> l.firstOrNull() } }
         override fun scanListings(fromMs: Long, toMs: Long, minStopMs: Long, requireComplete: Boolean, onRow: (String, Long, Long, String, String?, String?) -> Unit) =
             EpgStore.scanListings(fromMs, toMs, minStopMs, requireComplete, onRow)

@@ -24,9 +24,8 @@ import nuvio.composeapp.generated.resources.livetv_lc_corner_card_desc
 import nuvio.composeapp.generated.resources.livetv_lc_pinned_desc
 import nuvio.composeapp.generated.resources.livetv_lc_preview_home_desc
 import nuvio.composeapp.generated.resources.livetv_lc_preview_muted_desc
-import nuvio.composeapp.generated.resources.livetv_lc_preview_no_timer
-import nuvio.composeapp.generated.resources.livetv_lc_preview_stop
 import com.nuvio.app.features.livetv.model.ChannelSort
+import com.nuvio.app.features.livetv.model.ChannelGroup
 import com.nuvio.app.features.livetv.model.LiveSubtitleAppearance
 import com.nuvio.app.features.player.liveSubtitleValueLabel
 import nuvio.composeapp.generated.resources.livetv_account_banned
@@ -540,7 +539,6 @@ import nuvio.composeapp.generated.resources.livetv_reminder_lead_description
 import nuvio.composeapp.generated.resources.livetv_reminder_lead_at_start
 import nuvio.composeapp.generated.resources.livetv_reminder_lead_minutes
 import com.nuvio.app.features.livetv.reminders.LiveTvReminders
-import nuvio.composeapp.generated.resources.livetv_reminder_lead_one_minute
 import androidx.compose.material.icons.filled.Notifications
 import nuvio.composeapp.generated.resources.livetv_parental_pin
 import nuvio.composeapp.generated.resources.livetv_parental_pin_set
@@ -793,6 +791,7 @@ private sealed interface LiveDialog {
     data class ParentalAskPin(val then: LiveDialog?) : LiveDialog
     data object ParentalRemovePin : LiveDialog
     /** The PIN before playlist logins are shown or handed out; [then] runs once it's right. */
+    data class PinThen(val then: () -> Unit) : LiveDialog
     data class LoginPin(val then: () -> Unit) : LiveDialog
     data object NetworkFolder : LiveDialog
     data object NetworkFolderLocation : LiveDialog
@@ -2696,6 +2695,11 @@ internal fun LiveTvSettingsBody(
             onDismiss = { if (dialog is LiveDialog.ParentalAskPin) dialog = null },
             confirmLabel = stringResource(Res.string.action_save),
             onPin = { pin -> ParentalControls.checkPin(pin, settings).also { ok -> if (ok) dialog = d.then } },
+        )
+        is LiveDialog.PinThen -> ParentalPinDialog(
+            title = stringResource(Res.string.livetv_parental_current_pin),
+            onDismiss = { if (dialog is LiveDialog.PinThen) dialog = null },
+            onPin = { pin -> ParentalControls.checkPin(pin, settings).also { ok -> if (ok) { dialog = null; d.then() } } },
         )
         is LiveDialog.LoginPin -> ParentalPinDialog(
             title = stringResource(Res.string.livetv_parental_logins_pin),

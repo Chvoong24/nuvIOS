@@ -279,8 +279,8 @@ private fun AppliesToSheet(title: String, fields: List<SharingField>, state: Cho
                     }
                 }
                 if (fields.any { it.performance }) Note(stringResource(Res.string.sharing_sync_performance_note))
-                // Nuvio's account carries some of these itself; the app's own sync says nothing about them.
-                if (!cloud.enabled && fields.any { !rules.handledByNuvio(it, active) }) Note(stringResource(Res.string.choice_sync_setup))
+                // The existing account protocol carries unmanaged native fields; explicit sharing is handled by setup sync.
+                if (!cloud.enabled && fields.any { rules.isManaged(it, active) || it.coreFeature == null }) Note(stringResource(Res.string.choice_sync_setup))
             }
             DialogButton(
                 text = stringResource(Res.string.sharing_done),

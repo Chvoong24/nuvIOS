@@ -4,8 +4,6 @@ import com.nuvio.app.features.livetv.ui.sports.rememberGameOn
 import com.nuvio.app.features.livetv.ui.sports.GamePosterCard
 import com.nuvio.app.features.livetv.sports.SportsEvent
 import com.nuvio.app.features.livetv.record.rememberRecordingGame
-import com.nuvio.app.features.livetv.record.RECORDINGS_UNLOCK_ID
-import nuvio.composeapp.generated.resources.livetv_rec_locked_show
 import com.nuvio.app.features.livetv.record.NetworkLibrary
 import com.nuvio.app.features.livetv.record.RecordingShowNames
 import com.nuvio.app.features.livetv.record.NetworkUploads

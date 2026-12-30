@@ -1665,8 +1665,8 @@ internal object LiveTvRepository {
     private fun sharedShift(guideId: String, playlistId: String?): Long = playlistId?.let { sharedGuideShifts[guideId]?.get(it) } ?: 0L
 
     /** [sharedGuideShifts] as the fingerprint sees them (null when there are none: older stamps stay valid). */
-    private fun sharedShiftStamp(): String? = sharedGuideShifts.takeIf { it.isNotEmpty() }?.toSortedMap()?.entries
-        ?.joinToString(";") { (id, m) -> id + "=" + m.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" } }?.hashCode()?.toString()
+    private fun sharedShiftStamp(): String? = sharedGuideShifts.takeIf { it.isNotEmpty() }?.entries?.sortedBy { it.key }
+        ?.joinToString(";") { (id, m) -> id + "=" + m.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" } }?.hashCode()?.toString()
 
     /** Each guide file's time shift (ms), as last collected. */
     @kotlin.concurrent.Volatile private var targetShifts: Map<String, Long> = emptyMap()

@@ -75,4 +75,5 @@
     <string name="livetv_lc_pinned_desc">Pin up to three live games from their game pages during playback.</string>
     <string name="livetv_sports_design_gradient">Gradient</string>
     <string name="livetv_sports_design_split">Split</string>
+    <string name="livetv_ui_cal_hidden_unhide">Tap to unhide</string>
 </resources>

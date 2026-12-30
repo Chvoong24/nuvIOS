@@ -50,4 +50,24 @@ class OnDemandStoreIosTest {
             OnDemandStore.replace(playlistId, VodKind.MOVIE, emptyList(), emptySequence())
         }
     }
+
+    @Test
+    fun tidySavedPageRestoresOnlyVisibleTitlesFromTheSelectedPlaylist() {
+        val playlist = "fixture-${NSUUID().UUIDString}"
+        val other = "fixture-${NSUUID().UUIDString}"
+        val first = VodItem(playlist, VodKind.MOVIE, "one", "Fixture one", null, "5", "mp4", null, 2026, null, 1L)
+        val second = first.copy(id = "two", name = "Fixture two", categoryId = "6")
+        val unrelated = first.copy(playlistId = other, name = "Other source")
+        try {
+            OnDemandStore.replace(playlist, VodKind.MOVIE, listOf("5" to "Films", "6" to "More films"), sequenceOf(first, second))
+            OnDemandStore.replace(other, VodKind.MOVIE, listOf("5" to "Films"), sequenceOf(unrelated))
+            val restored = OnDemandStore.tidyByUid(VodKind.MOVIE, listOf(first.uid, second.uid, unrelated.uid, first.uid),
+                setOf(playlist), setOf("movie:$playlist:6"))
+            assertEquals(listOf(first.uid), restored.map { it.uid })
+        } finally {
+            OnDemandStore.replace(playlist, VodKind.MOVIE, emptyList(), emptySequence())
+            OnDemandStore.replace(other, VodKind.MOVIE, emptyList(), emptySequence())
+        }
+    }
+
 }

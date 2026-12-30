@@ -630,6 +630,9 @@ data class SportsFollows(
         return teams.any { it.teamId == teamId && (it.leagueId == leagueId || SportsCatalog.teamFamily(it.leagueId) == family) }
     }
 
+    /** A whole league is represented by a pin or the legacy leagues set. */
+    fun followsWholeLeague(leagueId: String): Boolean = leagueId in pins || leagueId in leagues
+
     /** The followed team [team] is, if any. */
     fun followedTeam(team: TeamInfo): FollowedTeam? {
         val family = SportsCatalog.teamFamily(team.leagueId)

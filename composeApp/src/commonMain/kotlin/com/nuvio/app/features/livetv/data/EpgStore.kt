@@ -27,6 +27,9 @@ internal expect object EpgStore {
     /** What the stored guide was built from (null: nothing stored). */
     fun fingerprint(): String?
 
+    /** Local content revision, including channel-only edits; used by iOS sports query caches. */
+    fun sportsRevision(): String?
+
     /**
      * Listings on at any point in [fromMs, toMs): [light] leaves out descriptions and cast (several
      * times quicker to read); [channels] limits the read to those channels.
@@ -47,7 +50,7 @@ internal expect object EpgStore {
      * [inDescription], description) contains any of [words] (case-insensitive, 3+ letters). Up to
      * [limit] rows, with title, description and category only. For the Sports hub's channel search.
      */
-    fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean = true, limit: Int = 4_000): List<Pair<String, EpgProgram>>
+    fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean = true, limit: Int = 4_000, requireComplete: Boolean = false): List<Pair<String, EpgProgram>>
 
     /**
      * Sports: every listing starting in [fromMs, toMs) and still on after [minStopMs], one at a time,

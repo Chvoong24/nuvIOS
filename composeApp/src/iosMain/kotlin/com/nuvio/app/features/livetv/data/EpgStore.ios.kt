@@ -3,6 +3,7 @@ package com.nuvio.app.features.livetv.data
 import com.nuvio.app.features.livetv.model.EpgAssignment
 import com.nuvio.app.features.livetv.model.EpgProgram
 import platform.Foundation.NSRecursiveLock
+import platform.Foundation.NSUUID
 
 private const val EPG_DB_VERSION = 4
 private const val MAX_SHOW_MS = 8L * 60 * 60 * 1000
@@ -54,6 +55,7 @@ internal actual object EpgStore {
             putAuto(db, auto)
             createIndices(db)
             putFingerprint(db, fingerprint)
+            advanceSportsRevision(db)
         }
     }
 
@@ -72,12 +74,26 @@ internal actual object EpgStore {
             insertAll(db, programs.filterKeys { it in channels })
             putAuto(db, auto.filterKeys { it in channels })
             putFingerprint(db, fingerprint)
+            advanceSportsRevision(db)
         }
     }
 
     actual fun fingerprint(): String? = database.access { db ->
         ensureSchema(db)
         db.query("SELECT v FROM meta WHERE k = 'fingerprint'") { it.string(0) }.firstOrNull()
+    }
+
+    actual fun sportsRevision(): String? = database.access { db ->
+        ensureSchema(db)
+        val fp = db.query("SELECT v FROM meta WHERE k = 'fingerprint'") { it.string(0) }.firstOrNull()
+        if (fp.isNullOrBlank()) null else {
+            val revision = db.query("SELECT v FROM meta WHERE k = 'sports_revision'") { it.string(0) }.firstOrNull()
+            "$fp:${revision ?: "legacy"}"
+        }
+    }
+
+    private fun advanceSportsRevision(db: IosSqliteSession) {
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('sports_revision', ?)", listOf(NSUUID().UUIDString))
     }
 
     actual fun range(
@@ -199,7 +215,8 @@ internal actual object EpgStore {
         words: Collection<String>,
         inDescription: Boolean,
         limit: Int,
-    ): List<Pair<String, EpgProgram>> = readWithRetry(emptyList()) {
+        requireComplete: Boolean,
+    ): List<Pair<String, EpgProgram>> = readWithRetry(emptyList(), requireComplete) {
         database.access { db ->
             ensureSchema(db)
             val clean = words.map(String::trim).filter { it.length >= 3 }.distinct()
@@ -347,12 +364,17 @@ internal actual object EpgStore {
                 db.execute("DELETE FROM programs WHERE ch = ?", listOf(channel))
                 db.execute("DELETE FROM auto WHERE ch = ?", listOf(channel))
             }
+            advanceSportsRevision(db)
         }
     }
 
     actual fun purgeOlderThan(beforeMs: Long): Int = database.access { db ->
         ensureSchema(db)
-        db.execute("DELETE FROM programs WHERE stop < ?", listOf(beforeMs))
+        db.transaction {
+            val deleted = db.execute("DELETE FROM programs WHERE stop < ?", listOf(beforeMs))
+            if (deleted > 0) advanceSportsRevision(db)
+            deleted
+        }
     }
 
     actual fun compact() = database.access { db ->
@@ -460,14 +482,14 @@ internal actual object EpgStore {
         }
     }
 
-    private fun <T> readWithRetry(empty: T, block: () -> T): T {
+    private fun <T> readWithRetry(empty: T, requireComplete: Boolean = false, block: () -> T): T {
         repeat(READ_TRIES - 1) {
             try {
                 return block()
             } catch (_: IllegalStateException) {
             }
         }
-        return runCatching(block).getOrDefault(empty)
+        return if (requireComplete) block() else runCatching(block).getOrDefault(empty)
     }
 }
 

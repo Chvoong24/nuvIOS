@@ -11,6 +11,7 @@ import com.nuvio.app.features.livetv.sports.SportsMatchDigest
 import com.nuvio.app.features.livetv.sports.SportsMatchSnapshot
 import com.nuvio.app.features.livetv.sports.TeamInfo
 import com.nuvio.app.features.livetv.sports.event
+import com.nuvio.app.features.livetv.sports.sportsGuideSlotStamp
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,6 +41,14 @@ class SportsMatchCacheTest {
         assertEquals(digest(event), digest(event.copy(home = side.copy(score = "2"), status = "70'")))
         assertNotEquals(digest(event), digest(event.copy(broadcasts = listOf("TNT Sports"))))
         assertNotEquals(digest(event), digest(event.copy(startMs = now + 1000)))
+    }
+
+    @Test fun guideSlotCacheDependsOnWindowWordsAndChannelsNotOrder() {
+        val key = sportsGuideSlotStamp(10, now, now + 3_600_000, now, listOf("darts", "ipswich"))
+        assertEquals(key, sportsGuideSlotStamp(10, now, now + 3_600_000, now, listOf("ipswich", "darts", "darts")))
+        assertNotEquals(key, sportsGuideSlotStamp(11, now, now + 3_600_000, now, listOf("darts", "ipswich")))
+        assertNotEquals(key, sportsGuideSlotStamp(10, now, now + 3_600_001, now, listOf("darts", "ipswich")))
+        assertNotEquals(key, sportsGuideSlotStamp(10, now, now + 3_600_000, now, listOf("darts")))
     }
 
     @Test fun guideOnlyEventsRetainTheirProgrammeEvidenceAcrossRestart() {

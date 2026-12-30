@@ -180,6 +180,8 @@ internal actual object EpgStore {
         }
     }
 
+    actual fun sportsRevision(): String? = fingerprint()
+
     actual fun range(fromMs: Long, toMs: Long, light: Boolean, channels: Collection<String>?): Map<String, List<EpgProgram>> =
         reread(emptyMap()) { rangeOnce(fromMs, toMs, light, channels) }
 
@@ -255,8 +257,9 @@ internal actual object EpgStore {
     actual fun program(ch: String, startMs: Long): EpgProgram? =
         range(startMs, startMs + 1, light = false, channels = listOf(ch))[ch]?.firstOrNull { it.startMs == startMs }
 
-    actual fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean, limit: Int): List<Pair<String, EpgProgram>> =
-        reread(emptyList()) { findByWordsOnce(fromMs, toMs, minStopMs, words, inDescription, limit) }
+    actual fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean, limit: Int, requireComplete: Boolean): List<Pair<String, EpgProgram>> =
+        if (requireComplete) findByWordsOnce(fromMs, toMs, minStopMs, words, inDescription, limit)
+        else reread(emptyList()) { findByWordsOnce(fromMs, toMs, minStopMs, words, inDescription, limit) }
 
     private fun findByWordsOnce(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean, limit: Int): List<Pair<String, EpgProgram>> {
         val db = readable ?: return emptyList()

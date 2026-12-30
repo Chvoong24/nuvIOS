@@ -50,6 +50,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
         val byKey: Map<String, LiveChannel>? = null,
         /** A persisted full cache may only be created from a finished guide read. */
         val requireCompleteGuide: Boolean = false,
+        val guideReadCache: SportsGuideReadCache? = null,
     )
 
     class Result(val matches: Map<String, List<ChannelMatch>>, val summary: String)
@@ -266,7 +267,8 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             )
         }
         val slotHits = if (!input.readGuide) guideSlots.map { emptyList() }
-            else if (input.onlyEventId != null || input.requireCompleteGuide) guideHitsBySlot(guideSlots, input.gentle, requireComplete = true)
+            else if (input.onlyEventId != null || input.requireCompleteGuide) guideHitsBySlot(guideSlots, input.gentle,
+                requireComplete = true, cache = input.guideReadCache, eligible = byKey.keys)
             else runCatching { guideHitsBySlot(guideSlots, input.gentle) }.getOrDefault(guideSlots.map { emptyList() })
         // A show's cleaned-up text, worked out once however many half-hours and channels it turns up in
         // (null: studio shows, replays and the like, which never count). Kept by a 64-bit fingerprint of
@@ -553,13 +555,18 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
         leagues: List<League>,
         followedWords: List<String>,
         channels: Map<String, LiveChannel>,
-        shiftMs: Long
+        shiftMs: Long,
+        cache: SportsGuideReadCache? = null,
     ): List<GuideCandidate> {
+        val cacheKey = cache?.candidateKey(dayStart, dayEnd, shiftMs, leagues, followedWords)
+        if (cache != null && cacheKey != null && cache.current()) cache.readCandidates(cacheKey)?.let { return it }
         val leagueWords = leagues.flatMap { l -> l.guideWords.map { it to l } }
         val hits = ArrayList<Pair<String, EpgProgram>>()
-        runCatching {
-            if (leagueWords.isNotEmpty()) hits += db.findByWords(dayStart - shiftMs, dayEnd - shiftMs, dayStart - shiftMs, leagueWords.map { it.first }, inDescription = false)
-            if (followedWords.isNotEmpty()) hits += db.findByWords(dayStart - shiftMs, dayEnd - shiftMs, dayStart - shiftMs, followedWords, inDescription = true)
+        val read = runCatching {
+            if (leagueWords.isNotEmpty()) hits += db.findByWords(dayStart - shiftMs, dayEnd - shiftMs, dayStart - shiftMs,
+                leagueWords.map { it.first }, inDescription = false, requireComplete = cache != null)
+            if (followedWords.isNotEmpty()) hits += db.findByWords(dayStart - shiftMs, dayEnd - shiftMs, dayStart - shiftMs,
+                followedWords, inDescription = true, requireComplete = cache != null)
         }
         val candidates = ArrayList<GuideCandidate>()
         val seen = HashSet<String>()
@@ -591,6 +598,7 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             val g = norm(clean).trim() + "|" + (p.startMs / (15 * MINUTE))
             candidates += GuideCandidate(g, key, p, league, word)
         }
+        if (cache != null && cacheKey != null && read.isSuccess && cache.current()) cache.writeCandidates(cacheKey, candidates)
         return candidates
     }
 
@@ -717,8 +725,28 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
      * than every show being compared with every word for every slot. With [gentle], a short pause
      * every so often so the screen and video keep priority on slower phones.
      */
-    private fun guideHitsBySlot(slots: List<GuideSlot>, gentle: Boolean, requireComplete: Boolean = false): List<List<Pair<String, EpgProgram>>> {
-        if (slots.size <= 1) return guideHitsBySlotOnce(slots, gentle, requireComplete)
+    private fun guideHitsBySlot(
+        slots: List<GuideSlot>, gentle: Boolean, requireComplete: Boolean = false,
+        cache: SportsGuideReadCache? = null, eligible: Set<String>? = null,
+    ): List<List<Pair<String, EpgProgram>>> {
+        if (cache == null || !cache.current()) return readGuideSlots(slots, gentle, requireComplete, eligible)
+        val stamps = slots.map { s -> cache.slotKey(s.fromMs, s.toMs, s.minStopMs, s.words) }
+        val out = stamps.map { cache.readSlot(it) }.toMutableList()
+        val missing = out.indices.filter { out[it] == null }
+        if (missing.isNotEmpty()) {
+            val rows = readGuideSlots(missing.map { slots[it] }, gentle, true, eligible)
+            val current = cache.current()
+            missing.forEachIndexed { j, i ->
+                out[i] = rows[j]
+                if (current) cache.writeSlot(stamps[i], rows[j])
+            }
+        }
+        return if (cache.current()) out.map { it.orEmpty() }
+            else readGuideSlots(slots, gentle, requireComplete, eligible)
+    }
+
+    private fun readGuideSlots(slots: List<GuideSlot>, gentle: Boolean, requireComplete: Boolean, eligible: Set<String>?): List<List<Pair<String, EpgProgram>>> {
+        if (slots.size <= 1) return guideHitsBySlotOnce(slots, gentle, requireComplete, eligible)
         // Half-hours far apart (a game now and one tomorrow evening, with everything in between
         // unchanged) are read as separate stretches: one read from the first to the last used to
         // go through the whole guide in between for nothing. Each half-hour only uses shows inside
@@ -731,21 +759,28 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             if (groups.isEmpty() || s.fromMs > groupTo + 2 * 60 * MINUTE) { groups += mutableListOf(i); groupTo = s.toMs }
             else { groups.last() += i; groupTo = maxOf(groupTo, s.toMs) }
         }
-        if (groups.size == 1) return guideHitsBySlotOnce(slots, gentle, requireComplete)
+        if (groups.size == 1) return guideHitsBySlotOnce(slots, gentle, requireComplete, eligible)
         val out = arrayOfNulls<List<Pair<String, EpgProgram>>>(slots.size)
         for (g in groups) {
-            val got = guideHitsBySlotOnce(g.map { slots[it] }, gentle, requireComplete)
+            val got = guideHitsBySlotOnce(g.map { slots[it] }, gentle, requireComplete, eligible)
             g.forEachIndexed { j, i -> out[i] = got[j] }
         }
         return out.map { it.orEmpty() }
     }
 
-    private fun guideHitsBySlotOnce(slots: List<GuideSlot>, gentle: Boolean, requireComplete: Boolean): List<List<Pair<String, EpgProgram>>> {
+    private fun guideHitsBySlotOnce(slots: List<GuideSlot>, gentle: Boolean, requireComplete: Boolean, eligible: Set<String>?): List<List<Pair<String, EpgProgram>>> {
         val out = List(slots.size) { ArrayList<Pair<String, EpgProgram>>() }
         if (slots.isEmpty()) return out
         // Every word looked for, by its first word, so a show only needs checking against the few that start like one of its own words.
         val wordIndex = SportsGuideWords(slots.flatMapTo(HashSet<String>()) { it.words })
         val seen = List(slots.size) { HashSet<String>() }
+        // Only slots whose time window includes this row can possibly use it.
+        val bucketSize = 30 * MINUTE
+        val byStartBucket = HashMap<Long, MutableList<Int>>()
+        slots.forEachIndexed { i, s ->
+            for (bucket in (s.fromMs / bucketSize)..((s.toMs - 1) / bucketSize))
+                byStartBucket.getOrPut(bucket) { ArrayList() }.add(i)
+        }
         // Quiet reading: every 1000 shows, rest about as long as the last stretch of work took (at
         // most 80 ms), so the search uses about half a core instead of a whole one while nobody waits on it.
         var rows = 0
@@ -767,8 +802,10 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
                 SportsPlatform.pause(since.elapsedNow().inWholeMilliseconds.coerceIn(3L, 80L))
                 since = kotlin.time.TimeSource.Monotonic.markNow()
             }
+            if (eligible != null && ch !in eligible) return@scanListings
+            val relevant = byStartBucket[start / bucketSize] ?: return@scanListings
             val m = matchedFor(title, descr) ?: return@scanListings
-            for (i in slots.indices) {
+            for (i in relevant) {
                 val s = slots[i]
                 if (start < s.fromMs || start >= s.toMs || stop <= s.minStopMs) continue
                 if (s.words.none { it in m }) continue
@@ -1330,7 +1367,7 @@ internal fun teamChannelKey(leagueId: String, teamId: String): String = SportsCa
 
 /** The guide reads the matcher needs (so a test can hand it a list instead of the database). */
 internal interface GuideSearch {
-    fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean = true): List<Pair<String, EpgProgram>>
+    fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean = true, requireComplete: Boolean = false): List<Pair<String, EpgProgram>>
     fun range(fromMs: Long, toMs: Long, light: Boolean, channels: Collection<String>): Map<String, List<EpgProgram>>
 
     /** The show on at [at] on each of [channels] (null when nothing is on). */
@@ -1342,8 +1379,8 @@ internal interface GuideSearch {
 
     /** The stored guide. */
     object Store : GuideSearch {
-        override fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean) =
-            EpgStore.findByWords(fromMs, toMs, minStopMs, words, inDescription)
+        override fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean, requireComplete: Boolean) =
+            EpgStore.findByWords(fromMs, toMs, minStopMs, words, inDescription, requireComplete = requireComplete)
         override fun range(fromMs: Long, toMs: Long, light: Boolean, channels: Collection<String>) =
             EpgStore.range(fromMs, toMs, light, channels)
         // Two indexed rows a channel, instead of the 8 hours before [at] for every candidate channel.
@@ -1356,7 +1393,7 @@ internal interface GuideSearch {
 
     /** A guide held in memory (tests). */
     class InMemory(private val programs: Map<String, List<EpgProgram>>) : GuideSearch {
-        override fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean): List<Pair<String, EpgProgram>> {
+        override fun findByWords(fromMs: Long, toMs: Long, minStopMs: Long, words: Collection<String>, inDescription: Boolean, requireComplete: Boolean): List<Pair<String, EpgProgram>> {
             val clean = words.map { it.trim().lowercase() }.filter { it.length >= 3 }.distinct()
             if (clean.isEmpty()) return emptyList()
             val out = ArrayList<Pair<String, EpgProgram>>()

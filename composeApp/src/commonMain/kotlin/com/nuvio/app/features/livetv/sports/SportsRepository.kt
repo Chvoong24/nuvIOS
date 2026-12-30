@@ -1900,9 +1900,34 @@ internal object SportsRepository {
                 val profile = prefs.activeProfileGeneration
                 val live = prefs.currentSettings()
                 val user = prefs.currentUserState()
-                val resolved = SportsPickedChannels.resolve(SportsSettings.fromJson(prefs.sportsSettingsNow()), all)
+                val rules = prefs.sportsSettingsNow()
+                val resolved = SportsPickedChannels.resolve(SportsSettings.fromJson(rules), all)
                 val eligible = matchingChannels(all, live, user, resolved)
                 runCatching { restoreMatches(saved, eligible, resolved.blocked, profile) }
+                if (isIos) runCatching {
+                    val cache = SportsGuideReadCache.open(eligible) ?: return@runCatching
+                    val words = SportsFollows.fromJson(prefs.sportsMineJson.first()).words
+                    val leagues = SportsCatalog.all.filter { it.guideOnly }
+                    val days = LinkedHashMap<Long, List<SportsMatcher.GuideCandidate>>()
+                    // Cards from the guide have their own persisted input, not a score-dependent
+                    // match snapshot. Restore today's sports as soon as saved channels are read.
+                    for (offset in listOf(0, -1, 1)) {
+                        val start = dayStart(offset)
+                        val key = cache.candidateKey(start, dayStart(offset + 1), live.epgOffsetMinutes * MINUTE, leagues, words)
+                        cache.readCandidates(key)?.let { days[start] = it }
+                    }
+                    if (days.isNotEmpty() && cache.current() && profile == prefs.activeProfileGeneration &&
+                        live == prefs.currentSettings() && user == prefs.currentUserState() &&
+                        rules == prefs.sportsSettingsNow() &&
+                        words == SportsFollows.fromJson(prefs.sportsMineJson.first()).words) {
+                        synchronized(publishLock) {
+                            if (guideCandidates.value.isEmpty() && !fullMatchesPublished) {
+                                guideCandidates.value = days
+                                LiveTvLoadReport.add("Sports: restored ${days.values.sumOf { it.size }} guide listings for ${days.size} days")
+                            }
+                        }
+                    }
+                }
             }
             val pendingWrite = synchronized(publishLock) {
                 initialMatchesRead = true
@@ -2169,7 +2194,7 @@ internal object SportsRepository {
         channels: List<LiveChannel>, live: LiveTvSettings, user: LiveUserState,
         rules: SportsSettings, mine: SportsFollows, now: Long,
     ): Long? {
-        val guide = runCatching { EpgStore.fingerprint() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val guide = runCatching { EpgStore.sportsRevision() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
         val d = SportsMatchDigest().add(guide).add(prefs.activeProfile.value).add(dayStart(0))
             .add(now / SPORTS_MATCH_CACHE_MS).add(live.epgOffsetMinutes)
             .add(rules.toJson()).add(mine.toJson()).add(BackupOrder.ranking(live))
@@ -2215,6 +2240,7 @@ internal object SportsRepository {
             val profile = prefs.activeProfile.value
             val generation = liveRepo.guideGeneration.value
             val stamp = if (isIos && !quickOnly) matchStamp(channels, live, user, s, f, now) else null
+            val readCache = if (isIos && !quickOnly) SportsGuideReadCache.open(channels) else null
             if (allowReuse && isIos && stamp != null) {
                 val cached = restoredSnapshot
                 restoredSnapshot = null
@@ -2241,6 +2267,24 @@ internal object SportsRepository {
                     }
                 }
             }
+            val days = LinkedHashMap<Long, List<SportsMatcher.GuideCandidate>>()
+            fun readDays(publishEarly: Boolean) {
+                val offsets = if (publishEarly) listOf(0, -1, 1) else listOf(-1, 0, 1)
+                val started = LiveTvClock.nowMs()
+                for (offset in offsets) {
+                    val start = dayStart(offset)
+                    days[start] = runCatching {
+                        matcher.guideCandidates(start, dayStart(offset + 1), guideLeagues, f.words, keys, shift, readCache)
+                    }.getOrDefault(emptyList())
+                    if (publishEarly && profile == prefs.activeProfile.value) {
+                        // Keep other already-restored days until their own refresh completes.
+                        guideCandidates.update { old -> old + (start to days.getValue(start)) }
+                    }
+                }
+                if (profile == prefs.activeProfile.value) guideCandidates.value = days.toMap()
+                if (isIos) LiveTvLoadReport.add("Sports: guide-only cards read in ${LiveTvClock.nowMs() - started} ms (${readCache?.candidateHits ?: 0} cached days)")
+            }
+            if (isIos && !quickOnly) readDays(publishEarly = true)
             // Channels found from names, listed networks and your picks go on game cards before
             // the much longer guide search. Channel names (event channels like "SMU @ Notre Dame")
             // are looked for in every game, since that's quick and such channels rarely have
@@ -2248,7 +2292,9 @@ internal object SportsRepository {
             // to what's already shown; the guide search's results replace them when it finishes.
             val quickAt = LiveTvClock.nowMs()
             val quickEvents = listingMatchEvents(now)
-            if (quickEvents.isNotEmpty()) runCatching {
+            // The previous matches already put channels on cards. Avoid running the expensive
+            // network pass twice on iOS when a full search immediately follows.
+            if (quickEvents.isNotEmpty() && (!isIos || quickOnly || _matches.value.isEmpty() || requested.isNotEmpty())) runCatching {
                 matcher.match(SportsMatcher.Input(events = quickEvents, channels = channels, quality = user.channelQuality,
                     shiftMs = shift, settings = s, now = now, readGuide = false, networksUntil = now + 3 * HOUR,
                     excludedGuideTitles = excluded, channelRanking = ranking, byKey = keys))
@@ -2263,14 +2309,7 @@ internal object SportsRepository {
                 }
             }
             if (quickOnly) return@withContext null
-            val days = HashMap<Long, List<SportsMatcher.GuideCandidate>>()
-            for (offset in -1..1) {
-                val start = dayStart(offset)
-                days[start] = runCatching {
-                    matcher.guideCandidates(start, dayStart(offset + 1), guideLeagues, f.words, keys, shift)
-                }.getOrDefault(emptyList())
-            }
-            guideCandidates.value = days
+            if (!isIos) readDays(publishEarly = false)
             // This round's guide hits (the published copy catches up a moment later).
             val scheduled = listingMatchEvents(now) { days.values.flatMap { matcher.guideEvents(it, excluded, now) } }
             val extra = if (requested.isEmpty()) emptyList() else {
@@ -2290,6 +2329,7 @@ internal object SportsRepository {
                     excludedGuideTitles = excluded,
                     gentle = viewers.value == 0,
                     requireCompleteGuide = stamp != null,
+                    guideReadCache = readCache,
                     channelRanking = ranking,
                     byKey = keys,
                 )
@@ -2304,6 +2344,7 @@ internal object SportsRepository {
                 fullMatchesPublished = true
             }
             LiveTvLoadReport.add(result.summary)
+            if (readCache != null) LiveTvLoadReport.add("Sports: guide search reused ${readCache.slotHits} slots; read ${readCache.slotMisses} new slots")
             rebuildLiveScores()
             // Save only a completed, bounded snapshot for the iOS cache. If inputs changed while
             // matching, leave the matches usable but don't claim they are fully up to date.

@@ -1134,7 +1134,7 @@ internal open class LiveTvPreferencesStore {
         if (id <= 1) return
         com.nuvio.app.features.livetv.ui.MediaPages.forget?.invoke(id)
         editImported { p ->
-            p.keys.filter {it.endsWith("_p$id") || it.startsWith(SharingTransfer.PREFIX+"mobile_p$id/")}.forEach(p::remove)
+            p.keys.filter {it.endsWith("_p$id") || it.startsWith(SharingTransfer.PREFIX+"mobile_p$id/") || it.startsWith(SharingTransfer.PREFIX+"tv_p$id/")}.forEach(p::remove)
             personalStringKeys.forEach { p.remove(own(it, id)) }
             personalSetKeys.forEach { p.remove(own(it, id)) }
             copiedCalendarKeys.forEach { p.remove(own(it, id)) }
@@ -1263,31 +1263,32 @@ internal open class LiveTvPreferencesStore {
     }
 
     /**
-     * Takes out everything kept for channels and groups of playlists that no longer exist: hidden
+     * Takes out everything kept for channels and groups of explicitly deleted playlists: hidden
      * groups and channels, favorites, recents, custom groups' channels, channel copies and orders,
      * group order, reminders, renames and per-channel choices, for every profile. Deleting a
      * playlist used to leave all of it behind (hidden groups still listed in Settings, custom
      * groups counting channels that were gone). Same keys as the TV app, so a setup synced from
      * a TV is cleaned the same way.
      *
+     * A playlist absent locally is not proof it was deleted: another device may keep it
+     * with playlist sync disabled while still sharing favorites.
+     *
      * Only what clearly belongs to a deleted playlist goes: channel keys start with the
      * playlist's id ("<id>|…") and its group ids with "<id>::" when there is more than one
      * playlist. Group names without a playlist id (a single playlist's) can't be told apart and
      * are left alone. Returns how many entries were taken out.
      */
-    /** A playlist id (they are random UUIDs). */
-    private val PLAYLIST_ID = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
-
-    fun forgetDeletedPlaylists(existingIds: Set<String>): Int {
+    fun forgetDeletedPlaylists(deletedIds: Set<String>): Int {
+        if (deletedIds.isEmpty()) return 0
         var removed = 0
-        fun deadOwner(owner: String) = owner.isNotEmpty() && owner !in existingIds && PLAYLIST_ID.matches(owner)
+        fun deadOwner(owner: String) = owner.isNotEmpty() && owner in deletedIds
         fun deadChannel(key: String) = deadOwner(key.substringBefore('|', ""))
         fun deadGroup(id: String) = deadOwner(id.substringBefore("::", ""))
         fun <T> keep(list: List<T>, dead: (T) -> Boolean): List<T> = list.filterNot(dead).also { removed += list.size - it.size }
-        edit { p ->
+        editImported { p ->
             removed = 0
             for ((name, value) in p.toList()) {
-                val base = name.replace(LiveTvKeys.PROFILE_SUFFIX, "")
+                val base = name.removeSuffix("_all").replace(LiveTvKeys.PROFILE_SUFFIX, "")
                 if (value is PrefValue.StringSet) {
                     val dead: (String) -> Boolean = when (base) {
                         "hidden_channels" -> ::deadChannel

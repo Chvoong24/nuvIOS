@@ -461,6 +461,10 @@ internal object LiveTvDriveSync {
                 val restored = importBackupFile(LiveTvBackup.envelope(data, 0L, "", "").toString(), prefs, repository::reloadAfterSync).getOrThrow()
                 LiveTvBackupApply.Applied(LiveTvBackup.changedKeys(before, prefs.exportForBackup()), restored.changedPlaylists)
             } else LiveTvBackupApply.apply(projectXtreamBackupHosts(data, playlistsBefore), prefs, repository::reloadAfterSync)
+            // The actual removed playlist IDs, never the inverse of the current device's list.
+            val now = prefs.currentPlaylists().mapTo(HashSet()) { it.id }
+            val gone = playlistsBefore.mapTo(HashSet()) { it.id } - now
+            if (now.isNotEmpty() && gone.isNotEmpty()) prefs.forgetDeletedPlaylists(gone)
             com.nuvio.app.features.livetv.model.PlaylistServerChanges.lines(playlistsBefore, prefs.currentPlaylists())
                 .forEach { com.nuvio.app.features.livetv.model.LiveTvLoadReport.add(it) }
             com.nuvio.app.features.livetv.model.LiveTvLoadReport.add(if (applied.changedAnything) "Sync: applied a saved setup to this phone" else "Sync: the saved setup is the same as this phone's; nothing to reload")
@@ -550,6 +554,9 @@ internal object LiveTvDriveSync {
                 if (l == null || r == null) { (l ?: r)?.let { out[k] = it }; return@forEach }
                 runCatching { mergeItems(k, null, l, r) }.getOrNull()?.let { out[k] = it }
             }
+            // Older TVs already saved these settings. First contact must not upload a phone default.
+            for (key in local.keys) if (SyncParts.setupWinsFirst(key)) remote[key]?.let { out[key] = it }
+            combineSharedLists(out, null, local, remote)
             return JsonObject(out)
         }
         val out = remote.toMutableMap()
@@ -597,8 +604,15 @@ internal object LiveTvDriveSync {
                 }
             }
         }
+        for (key in local.keys) if (SyncParts.setupWinsFirst(key) && !base.containsKey(key)) remote[key]?.let { out[key] = it }
+        combineSharedLists(out, base, local, remote)
         return JsonObject(out)
     }
+
+    /** Merge per-scope lists on the TV wire with the same item-level semantics as legacy lists. */
+    private fun combineSharedLists(out: MutableMap<String, JsonElement>, base: JsonObject?, local: JsonObject, remote: JsonObject) =
+        com.nuvio.app.features.sharing.SharedLists.combine(base, local, remote,
+            read = { out[it] }, write = { k, v -> out[k] = v }, isList = { it in ITEM_KEYS }, merge = ::mergeItems)
 
     private fun withValue(shell: JsonObject, v: String): JsonObject = JsonObject(shell.toMutableMap().apply { this["v"] = JsonPrimitive(v) })
 

@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,7 @@ import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
+import com.nuvio.app.core.ui.usesNativeNuvioBottomSheet
 import com.nuvio.app.features.livetv.sports.ChannelRegions
 import com.nuvio.app.features.livetv.sports.FollowTeamSearchResult
 import com.nuvio.app.features.livetv.sports.League
@@ -473,6 +476,26 @@ internal fun SportsFollowingTab(follows: SportsFollows, actions: SportsActions, 
 
 // ------------------------------------------------------------------ settings sheet
 
+/** One option per code, reusable both in an inline native sheet and an Android dialog. */
+@Composable
+internal fun SportsChannelRegionOptions(current: String, onPick: (String) -> Unit) {
+    ChannelRegions.all.forEach { (code, name) ->
+        DialogOption(
+            text = stringResource(name), selected = current == code,
+            modifier = Modifier.testTag("sports-channel-region-${code.ifBlank { "all" }}"),
+            onClick = { onPick(code) },
+        )
+    }
+}
+
+@Composable
+private fun SportsLeagueRegionOptions(settings: SportsSettings, onPick: (String) -> Unit) {
+    DialogOption(text = stringResource(Res.string.livetv_sports_automatic_region, stringResource(SportsCatalog.regionName(SportsCatalog.deviceRegion()))), selected = settings.region.isBlank(), onClick = { onPick("") })
+    SportsCatalog.regions.forEach { (code, name) ->
+        DialogOption(text = stringResource(name), selected = settings.region == code, onClick = { onPick(code) })
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SportsSettingsSheet(settings: SportsSettings, onDismiss: () -> Unit) {
@@ -482,46 +505,72 @@ internal fun SportsSettingsSheet(settings: SportsSettings, onDismiss: () -> Unit
     var pickRegion by remember { mutableStateOf(false) }
     var pickChannels by remember { mutableStateOf(false) }
     var showAlerts by remember { mutableStateOf(false) }
+    val inlinePicker = usesNativeNuvioBottomSheet
     fun update(t: (SportsSettings) -> SportsSettings) = repo.updateSettings(t)
+    fun pickChannel(code: String) {
+        // A failed write must not pretend that the selected value changed by closing the picker.
+        if (repo.setChannelRegion(code)) pickChannels = false
+    }
+    fun pickLeagueRegion(code: String) {
+        update { it.copy(region = code) }
+        pickRegion = false
+    }
     NuvioModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Text(stringResource(Res.string.livetv_sports_settings), style = MaterialTheme.typography.titleMedium, color = tokens.colors.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = NuvioTokens.Space.s16, vertical = NuvioTokens.Space.s8))
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = NuvioTokens.Space.s16)) {
-        SettingsGroup(isTablet = false) {
-            SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_hide_scores), description = stringResource(Res.string.livetv_sports_hide_scores_description), checked = settings.hideScores, isTablet = false, onCheckedChange = { on -> update { it.copy(hideScores = on) } })
-            SettingsGroupDivider(isTablet = false)
-            SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_only_my_channels), description = stringResource(Res.string.livetv_sports_only_my_channels_description), checked = settings.onlyOnMyChannels, isTablet = false, onCheckedChange = { on -> update { it.copy(onlyOnMyChannels = on) } })
-            SettingsGroupDivider(isTablet = false)
-            SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_include_hidden_groups), description = stringResource(Res.string.livetv_sports_include_hidden_groups_description), checked = settings.includeHiddenGroups, isTablet = false, onCheckedChange = { on -> update { it.copy(includeHiddenGroups = on) } })
-            SettingsGroupDivider(isTablet = false)
-            SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_region), description = stringResource(SportsCatalog.regionName(SportsCatalog.regionOf(settings))), isTablet = false, onClick = { pickRegion = true })
-            SettingsGroupDivider(isTablet = false)
-            SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_channels_from), description = stringResource(ChannelRegions.name(settings.channelRegion)), isTablet = false, onClick = { pickChannels = true })
-            SettingsGroupDivider(isTablet = false)
-            SportsPreferredGroupsRow(settings = settings, isTablet = false)
-            SettingsGroupDivider(isTablet = false)
-            GameAlertsRow(isTablet = false, onClick = { showAlerts = true })
-            SettingsGroupDivider(isTablet = false)
-            SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_clear_fixes), description = stringResource(Res.string.livetv_sports_clear_fixes_description), isTablet = false, onClick = { repo.clearFixes(); onDismiss() })
+        // On iOS the UIKit sheet is hosted in its own ComposeUIViewController. Collect here
+        // rather than relying on the parent screen's lifecycle to keep a snapshot refreshed.
+        val current by repo.settings.collectAsState()
+        val title = when {
+            inlinePicker && pickChannels -> Res.string.livetv_sports_channels_from
+            inlinePicker && pickRegion -> Res.string.livetv_sports_region
+            else -> Res.string.livetv_sports_settings
         }
+        Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = tokens.colors.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = NuvioTokens.Space.s16, vertical = NuvioTokens.Space.s8))
+        // A DialogSurface composed outside the UIKit sheet belongs to the presenting screen,
+        // not to the visible sheet. Keep these pickers in the same sheet on iOS instead.
+        if (inlinePicker && pickChannels) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = NuvioTokens.Space.s16), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+                SportsChannelRegionOptions(current.channelRegion, ::pickChannel)
+            }
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickChannels = false }) }
+        } else if (inlinePicker && pickRegion) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = NuvioTokens.Space.s16), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+                SportsLeagueRegionOptions(current, ::pickLeagueRegion)
+            }
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickRegion = false }) }
+        } else {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = NuvioTokens.Space.s16)) {
+                SettingsGroup(isTablet = false) {
+                    SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_hide_scores), description = stringResource(Res.string.livetv_sports_hide_scores_description), checked = current.hideScores, isTablet = false, onCheckedChange = { on -> update { it.copy(hideScores = on) } })
+                    SettingsGroupDivider(isTablet = false)
+                    SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_only_my_channels), description = stringResource(Res.string.livetv_sports_only_my_channels_description), checked = current.onlyOnMyChannels, isTablet = false, onCheckedChange = { on -> update { it.copy(onlyOnMyChannels = on) } })
+                    SettingsGroupDivider(isTablet = false)
+                    SettingsSwitchRow(title = stringResource(Res.string.livetv_sports_include_hidden_groups), description = stringResource(Res.string.livetv_sports_include_hidden_groups_description), checked = current.includeHiddenGroups, isTablet = false, onCheckedChange = { on -> update { it.copy(includeHiddenGroups = on) } })
+                    SettingsGroupDivider(isTablet = false)
+                    SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_region), description = stringResource(SportsCatalog.regionName(SportsCatalog.regionOf(current))), isTablet = false, onClick = { pickRegion = true })
+                    SettingsGroupDivider(isTablet = false)
+                    SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_channels_from), description = stringResource(ChannelRegions.name(current.channelRegion)), isTablet = false, onClick = { pickChannels = true })
+                    SettingsGroupDivider(isTablet = false)
+                    SportsPreferredGroupsRow(settings = current, isTablet = false)
+                    SettingsGroupDivider(isTablet = false)
+                    GameAlertsRow(isTablet = false, onClick = { showAlerts = true })
+                    SettingsGroupDivider(isTablet = false)
+                    SettingsNavigationRow(title = stringResource(Res.string.livetv_sports_clear_fixes), description = stringResource(Res.string.livetv_sports_clear_fixes_description), isTablet = false, onClick = { repo.clearFixes(); onDismiss() })
+                }
+            }
         }
     }
-    if (pickRegion) {
+    if (!inlinePicker && pickRegion) {
         DialogSurface(onDismissRequest = { pickRegion = false }, title = stringResource(Res.string.livetv_sports_region)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
-                DialogOption(text = stringResource(Res.string.livetv_sports_automatic_region, stringResource(SportsCatalog.regionName(SportsCatalog.deviceRegion()))), selected = settings.region.isBlank(), onClick = { update { it.copy(region = "") }; pickRegion = false })
-                SportsCatalog.regions.forEach { (code, name) ->
-                    DialogOption(text = stringResource(name), selected = settings.region == code, onClick = { update { it.copy(region = code) }; pickRegion = false })
-                }
+                SportsLeagueRegionOptions(settings, ::pickLeagueRegion)
             }
             DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickRegion = false }) }
         }
     }
-    if (pickChannels) {
+    if (!inlinePicker && pickChannels) {
         DialogSurface(onDismissRequest = { pickChannels = false }, title = stringResource(Res.string.livetv_sports_channels_from)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
-                ChannelRegions.all.forEach { (code, name) ->
-                    DialogOption(text = stringResource(name), selected = settings.channelRegion == code, onClick = { update { it.copy(channelRegion = code) }; pickChannels = false })
-                }
+                SportsChannelRegionOptions(settings.channelRegion, ::pickChannel)
             }
             DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickChannels = false }) }
         }

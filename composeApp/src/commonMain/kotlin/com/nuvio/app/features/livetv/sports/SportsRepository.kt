@@ -2815,6 +2815,18 @@ internal object SportsRepository {
         prefs.editSportsSettings { raw -> editSportsSettingsJson(raw) { s -> transform(s.copy(showInSidebar = flag)) } }
     }
 
+    /** Commit the region choice and read back the effective preference before dismissing its picker. */
+    fun setChannelRegion(code: String): Boolean {
+        if (ChannelRegions.all.none { it.first == code }) return false
+        val before = SportsSettings.fromJson(prefs.sportsSettingsNow()).channelRegion
+        val stored = runCatching {
+            updateSettings { it.copy(channelRegion = code) }
+            SportsSettings.fromJson(prefs.sportsSettingsNow()).channelRegion
+        }.getOrNull()
+        LiveTvLoadReport.add("Sports: channel region ${before.ifBlank { "all" }} -> ${code.ifBlank { "all" }}; saved ${stored?.ifBlank { "all" } ?: "failed"}")
+        return stored == code
+    }
+
     /** Sports on or off for the profile in use (Settings → Menu & Features). */
     fun setShowInSidebar(on: Boolean) = prefs.setSportsShowInSidebar(on)
 

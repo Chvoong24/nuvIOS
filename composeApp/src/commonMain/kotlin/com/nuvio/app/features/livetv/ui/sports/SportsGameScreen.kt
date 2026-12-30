@@ -994,7 +994,7 @@ private fun GameBody(ev: SportsEvent, gameActions: SportsActions, active: Boolea
     }
     if (fixing) FixChannelDialog(ev, ownChannels, onDismiss = { fixing = false })
     if (regionPick) {
-        RegionDialog(gameMatches.map { SportsMatcher.channelRegionCode(it.channel) }, settings.channelRegion, onPick = { repo.updateSettings { s -> s.copy(channelRegion = it) }; regionPick = false }, onDismiss = { regionPick = false })
+        RegionDialog(gameMatches.map { SportsMatcher.channelRegionCode(it.channel) }, settings.channelRegion, onPick = { if (repo.setChannelRegion(it)) regionPick = false }, onDismiss = { regionPick = false })
     }
     channelMenu?.let { m ->
         ChannelMenuSheet(

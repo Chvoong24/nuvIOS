@@ -625,7 +625,25 @@ object SportsCatalog {
             .replace(WHITE_SPACE_RUN, " ").trim()
 
     fun norm(s: String): String {
-        val plain = SportsPlatform.foldAccents(plainSmall(joinInitials(s)))
+        val joined = joinInitials(s)
+        // Guide descriptions are often ASCII. Keep the exact non-ASCII folding path for
+        // accented names and small capital marks, but avoid Foundation/regex work for ASCII.
+        if (joined.all { it in ' '..'~' || it == '\t' || it == '\n' || it == '\r' }) {
+            return buildString(joined.length + 2) {
+                append(' ')
+                for (ch in joined) when (ch) {
+                    in 'a'..'z', in '0'..'9' -> append(ch)
+                    in 'A'..'Z' -> append(ch.lowercaseChar())
+                    '&' -> {
+                        if (last() != ' ') append(' ')
+                        append("and ")
+                    }
+                    else -> if (last() != ' ') append(' ')
+                }
+                if (length == 1 || last() != ' ') append(' ')
+            }
+        }
+        val plain = SportsPlatform.foldAccents(plainSmall(joined))
         return " " + plain.lowercase().replace("&", " and ").replace(NOT_WORD, " ").trim().replace(SPACES, " ") + " "
     }
 

@@ -70,6 +70,27 @@ class SportsCatalogTest {
         assertEquals("AEW Collision", SportsCatalog.withoutSmallMarks("AEW Collision ᴸᴵⱽᴱ"))
     }
 
+
+    @Test
+    fun fastGuideNormalizationMatchesOriginalAcrossAsciiAndUnicode() {
+        fun reference(value: String): String {
+            val plain = com.nuvio.app.features.livetv.sports.SportsPlatform.foldAccents(
+                SportsCatalog.plainSmall(SportsCatalog.joinInitials(value))
+            )
+            return " " + plain.lowercase().replace("&", " and ").replace(Regex("[^a-z0-9]+"), " ")
+                .trim().replace(Regex(" +"), " ") + " "
+        }
+        val fixtures = listOf("", " ", "&", "A&&B", " N.E.C. - U.S.A. ", "A. Smith",
+            "Gaúcho vs. São Paulo", "Collision ᴸᴵⱽᴱ", "東京・cup", "A\tB\nC\rD", "A\u0000B")
+        for (value in fixtures) assertEquals(reference(value), SportsCatalog.norm(value), value)
+        val random = kotlin.random.Random(250)
+        val alphabet = (32..126).map(Int::toChar) + listOf('\t', '\n', '\r')
+        repeat(2_000) {
+            val value = buildString { repeat(random.nextInt(150)) { append(alphabet.random(random)) } }
+            assertEquals(reference(value), SportsCatalog.norm(value), value)
+        }
+    }
+
     @Test
     fun teamNamesCoverAliasesAndSchools() {
         val epl = SportsCatalog.league("soccer/eng.1")!!

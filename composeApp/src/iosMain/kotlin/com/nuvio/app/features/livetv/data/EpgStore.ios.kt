@@ -7,7 +7,6 @@ import platform.Foundation.NSUUID
 
 private const val EPG_DB_VERSION = 4
 private const val MAX_SHOW_MS = 8L * 60 * 60 * 1000
-private const val EPG_SCAN_PAGE = 500
 private const val READ_TRIES = 3
 
 internal actual object EpgStore {
@@ -267,38 +266,28 @@ internal actual object EpgStore {
         onRow: (ch: String, start: Long, stop: Long, title: String, descr: String?, cat: String?) -> Unit,
     ) = database.access { db ->
         ensureSchema(db)
-        var lastStart = fromMs - 1
-        var lastRow = 0L
-        while (true) {
-            val rows = try {
-                db.query(
-                    "SELECT rowid, ch, start, stop, title, descr, cat FROM programs " +
-                        "WHERE start >= ? AND start < ? AND stop > ? " +
-                        "AND (start > ? OR (start = ? AND rowid > ?)) ORDER BY start, rowid LIMIT $EPG_SCAN_PAGE",
-                    // Move the indexed lower bound forward with the cursor, otherwise SQLite
-                    // may re-scan every preceding page before applying the OR condition.
-                    listOf(maxOf(fromMs, lastStart), toMs, minStopMs, lastStart, lastStart, lastRow),
-                ) { row ->
-                    ListingRow(
-                        rowId = row.long(0),
-                        channel = row.string(1).orEmpty(),
-                        start = row.long(2),
-                        stop = row.long(3),
-                        title = row.string(4).orEmpty(),
-                        description = row.string(5),
-                        category = row.string(6),
-                    )
-                }
-            } catch (error: IllegalStateException) {
-                if (requireComplete) throw error
-                return@access
+        // Keep one indexed cursor and a consistent WAL read snapshot. No per-page
+        // statement preparation, ListingRow allocations, or repeated range seeks.
+        var deliveringRow = false
+        try {
+            db.forEachRow(
+                "SELECT ch, start, stop, title, descr, cat FROM programs " +
+                    "WHERE start >= ? AND start < ? AND stop > ? ORDER BY start, rowid",
+                listOf(fromMs, toMs, minStopMs),
+            ) { row ->
+                val channel = row.string(0).orEmpty()
+                val start = row.long(1)
+                val stop = row.long(2)
+                val title = row.string(3).orEmpty()
+                val description = row.string(4)
+                val category = row.string(5)
+                deliveringRow = true
+                onRow(channel, start, stop, title, description, category)
+                deliveringRow = false
             }
-            rows.forEach { row ->
-                lastStart = row.start
-                lastRow = row.rowId
-                onRow(row.channel, row.start, row.stop, row.title, row.description, row.category)
-            }
-            if (rows.size < EPG_SCAN_PAGE) return@access
+        } catch (error: IllegalStateException) {
+            // A consumer failure is not a database read failure.
+            if (requireComplete || deliveringRow) throw error
         }
     }
 
@@ -493,12 +482,3 @@ internal actual object EpgStore {
     }
 }
 
-private data class ListingRow(
-    val rowId: Long,
-    val channel: String,
-    val start: Long,
-    val stop: Long,
-    val title: String,
-    val description: String?,
-    val category: String?,
-)

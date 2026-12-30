@@ -6,6 +6,7 @@ import com.nuvio.app.features.livetv.data.EpgStore
 import com.nuvio.app.features.livetv.model.EpgProgram
 import com.nuvio.app.features.livetv.model.LiveChannel
 import com.nuvio.app.features.livetv.model.LiveTvClock
+import com.nuvio.app.features.livetv.model.LiveTvLoadReport
 import com.nuvio.app.features.livetv.player.LiveTvCatchup
 import com.nuvio.app.features.livetv.sports.SportsCatalog.hasWord
 import com.nuvio.app.features.livetv.sports.SportsCatalog.norm
@@ -784,7 +785,8 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
         // Quiet reading: every 1000 shows, rest about as long as the last stretch of work took (at
         // most 80 ms), so the search uses about half a core instead of a whole one while nobody waits on it.
         var rows = 0
-        var since = kotlin.time.TimeSource.Monotonic.markNow()
+        val scanStarted = kotlin.time.TimeSource.Monotonic.markNow()
+        var since = scanStarted
         // A guide repeats itself: the same show (title and description) is on many channels and
         // times, so what its text matched is worked out once. Keyed by a 64-bit fingerprint of the
         // text, so no text is kept.
@@ -798,7 +800,8 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
             return m
         }
         db.scanListings(slots.minOf { it.fromMs }, slots.maxOf { it.toMs }, slots.minOf { it.minStopMs }, requireComplete) { ch, start, stop, title, descr, cat ->
-            if (gentle && ++rows % 1000 == 0) {
+            rows++
+            if (gentle && rows % 1000 == 0) {
                 SportsPlatform.pause(since.elapsedNow().inWholeMilliseconds.coerceIn(3L, 80L))
                 since = kotlin.time.TimeSource.Monotonic.markNow()
             }
@@ -813,6 +816,9 @@ internal class SportsMatcher(private val db: GuideSearch = GuideSearch.Store) {
                 out[i] += ch to EpgProgram(startMs = start, stopMs = stop, title = title, description = descr, category = cat)
             }
         }
+        if (requireComplete && slots.size > 1) LiveTvLoadReport.add(
+            "Sports: guide scan read $rows listings, ${memo.size} memoized texts in ${scanStarted.elapsedNow().inWholeMilliseconds} ms"
+        )
         return out
     }
 

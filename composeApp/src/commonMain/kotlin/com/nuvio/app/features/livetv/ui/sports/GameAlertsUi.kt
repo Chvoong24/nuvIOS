@@ -2,6 +2,7 @@ package com.nuvio.app.features.livetv.ui.sports
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.DialogButton
@@ -31,6 +34,7 @@ import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.usesNativeNuvioBottomSheet
 import com.nuvio.app.features.livetv.record.RecordingPlatform
 import com.nuvio.app.features.livetv.sports.GameAlerts
 import com.nuvio.app.features.livetv.sports.SportsRepository
@@ -117,15 +121,23 @@ internal fun GameAlertsRow(isTablet: Boolean, onClick: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GameAlertsSheet(onDismiss: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val inline = usesNativeNuvioBottomSheet
+    NuvioModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        GameAlertsContent(inline = inline)
+    }
+}
+
+/** The visible sheet owns its state and can also host the alerts page inside Sports Filters. */
+@Composable
+internal fun ColumnScope.GameAlertsContent(inline: Boolean, onBack: (() -> Unit)? = null) {
     val tokens = MaterialTheme.nuvio
     val repo = SportsRepository
-    val settings by repo.settings.collectAsStateWithLifecycle()
+    val settings by repo.settings.collectAsState()
     val notificationsOn = notificationsOnState()
     var exactAlarms by remember { mutableStateOf(RecordingPlatform.canScheduleExact()) }
     var pickLead by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     fun update(t: (SportsSettings) -> SportsSettings) = repo.updateSettings(t)
-    /** Turning an alert on: ask for notifications when they're off. */
     fun turnedOn(on: Boolean) { if (on) GameAlerts.askForNotifications() }
 
     LaunchedEffect(Unit) {
@@ -135,7 +147,16 @@ internal fun GameAlertsSheet(onDismiss: () -> Unit) {
         }
     }
 
-    NuvioModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    if (inline && pickLead) {
+        Text(stringResource(Res.string.livetv_game_alerts_how_early), style = MaterialTheme.typography.titleMedium,
+            color = tokens.colors.textPrimary, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = NuvioTokens.Space.s16, vertical = NuvioTokens.Space.s8))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = NuvioTokens.Space.s16),
+            verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+            GameAlertsLeadOptions(settings.remindMinutes) { m -> update { it.copy(remindMinutes = m) }; pickLead = false }
+        }
+        DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickLead = false }) }
+    } else {
         Text(
             stringResource(Res.string.livetv_game_alerts),
             style = MaterialTheme.typography.titleMedium,
@@ -187,9 +208,9 @@ internal fun GameAlertsSheet(onDismiss: () -> Unit) {
                 SettingsSwitchRow(
                     title = stringResource(Res.string.livetv_sports_switch_auto),
                     description = stringResource(Res.string.livetv_sports_switch_auto_description),
-                    checked = settings.autoSwitch,
+                    checked = settings.reminderPlaysGame,
                     isTablet = false,
-                    onCheckedChange = { on -> update { it.copy(autoSwitch = on) } },
+                    onCheckedChange = { on -> update { it.copy(phoneReminderPlays = on) } },
                 )
                 SettingsGroupDivider(isTablet = false)
                 SettingsSwitchRow(
@@ -213,17 +234,23 @@ internal fun GameAlertsSheet(onDismiss: () -> Unit) {
                 }
             }
         }
+        if (onBack != null) {
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = onBack) }
+        }
     }
-    if (pickLead) {
+    if (!inline && pickLead) {
         DialogSurface(onDismissRequest = { pickLead = false }, title = stringResource(Res.string.livetv_game_alerts_how_early)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
-                ALERT_MINUTES.forEach { m ->
-                    DialogOption(text = leadText(m), selected = settings.remindMinutes == m, onClick = { update { it.copy(remindMinutes = m) }; pickLead = false })
-                }
+                GameAlertsLeadOptions(settings.remindMinutes) { m -> update { it.copy(remindMinutes = m) }; pickLead = false }
             }
             DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickLead = false }) }
         }
     }
+}
+
+@Composable
+internal fun GameAlertsLeadOptions(current: Int, pick: (Int) -> Unit) {
+    ALERT_MINUTES.forEach { m -> DialogOption(text = leadText(m), selected = current == m, onClick = { pick(m) }, modifier = Modifier.testTag("game-alert-lead-$m")) }
 }
 
 /** "Get alerts for Arsenal?" after you follow your first team (shown once on this phone). */

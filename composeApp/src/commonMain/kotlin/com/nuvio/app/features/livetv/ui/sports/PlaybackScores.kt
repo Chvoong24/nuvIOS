@@ -17,6 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,7 +54,16 @@ internal fun scoreBadgeText(game: SportsEvent, hideScores: Boolean): String {
 
 @Composable
 internal fun ScoreBadge(game: SportsEvent, hideScores: Boolean, modifier: Modifier) {
-    Text(scoreBadgeText(game, hideScores), modifier.widthIn(max = 240.dp).background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(8.dp))
+    val text = scoreBadgeText(game, hideScores)
+    val spread = rememberSpread(game, hideScores)
+    val words = buildAnnotatedString {
+        append(text)
+        if (spread != null) {
+            append("    ")
+            withStyle(SpanStyle(color = spread.color)) { append(spread.short) }
+        }
+    }
+    Text(words, modifier.widthIn(max = 240.dp).background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(8.dp))
         .padding(horizontal = 12.dp, vertical = 8.dp), color = Color.White,
         maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
 }

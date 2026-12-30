@@ -130,7 +130,7 @@
     <string name="livetv_weekday_fri">Pá</string>
     <string name="livetv_weekday_sat">So</string>
     <string name="livetv_weekday_sun">Ne</string>
-    <string name="livetv_sports_leagues_remove_desc">Odeberte ligy, které už nikdy nechcete vidět. Zůstanou skryté, dokud je znovu nepřidáte. Ligy, které sledujete, se zobrazují vždy.</string>
+    <string name="livetv_sports_leagues_remove_desc">Odeberte ligy, které už nikdy nechcete vidět. Zůstanou skryté, dokud je znovu nepřidáte.</string>
     <string name="livetv_sports_search_leagues">Hledat ligy</string>
     <string name="livetv_sports_no_leagues_match">Žádná liga neodpovídá</string>
     <string name="livetv_sports_on_all_events">U všech událostí</string>

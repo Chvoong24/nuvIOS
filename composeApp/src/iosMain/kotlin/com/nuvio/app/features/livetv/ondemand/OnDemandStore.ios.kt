@@ -26,6 +26,7 @@ internal actual object OnDemandStore {
         categories: List<Pair<String, String>>,
         items: Sequence<VodItem>,
         publication: ((() -> Unit) -> Unit)?,
+        keepUnlisted: Boolean,
     ): Int = database.access { db ->
         ensureSchema(db)
         val existing = HashMap<String, ImportedItem>()
@@ -104,7 +105,7 @@ internal actual object OnDemandStore {
                 }
             }
 
-            if (unseen > 0) {
+            if (unseen > 0 && !keepUnlisted) {
                 db.withStatement("DELETE FROM items WHERE pl = ? AND kind = ? AND id = ?") { statement ->
                     existing.forEach { (id, state) ->
                         if (!state.seen) {
@@ -302,21 +303,17 @@ internal actual object OnDemandStore {
 
         val ids = read("tmdb", bounded.mapNotNull { it.tmdbId })
         val names = read("norm", normalized)
-        val seenIds = HashSet<String>()
-        val seenNames = HashSet<String>()
+        val seen = HashSet<String>()
         val output = ArrayList<Pair<Int, VodItem>>()
         bounded.forEachIndexed { index, pick ->
-            if (output.size >= limit.coerceAtMost(60)) return@forEachIndexed
+            if (output.size >= limit.coerceAtMost(300)) return@forEachIndexed
             val norm = normalized[index]
             val id = pick.tmdbId?.takeIf(String::isNotBlank)
-            if ((id != null && id in seenIds) || (norm.isNotBlank() && norm in seenNames)) return@forEachIndexed
             val matchingNames = names[norm].orEmpty().filter { pick.year == null || it.year == null || kotlin.math.abs(it.year - pick.year) <= 1 }
             val copies = (id?.let { ids[it] }.orEmpty() + matchingNames).distinctBy { it.uid }.take(40)
             val best = copies.firstOrNull { id != null && it.tmdbId == id } ?: copies.firstOrNull() ?: return@forEachIndexed
-            output += index to best.copy(copies = copies.size)
-            id?.let { seenIds += it }
-            best.tmdbId?.let { seenIds += it }
-            if (norm.isNotBlank()) seenNames += norm
+            val identity = best.tmdbId?.takeIf(String::isNotBlank)?.let { "t$it" } ?: "n${VodTitles.normalize(best.name)}|${best.year}"
+            if (seen.add(identity)) output += index to best.copy(copies = copies.size)
         }
         output
     }
@@ -360,9 +357,9 @@ internal actual object OnDemandStore {
         query(
             db,
             "SELECT * FROM items INDEXED BY items_added WHERE kind = ? AND tmdb IS NOT NULL AND tmdb != '' AND " +
-                "${tidyWhere(VodKind.MOVIE, providers, excluded)} ORDER BY added DESC, rowid DESC LIMIT 96",
+                "${tidyWhere(VodKind.MOVIE, providers, excluded)} ORDER BY added DESC, rowid DESC LIMIT 240",
             listOf(VodKind.MOVIE.key),
-        ).distinctBy { it.tmdbId }.take(limit.coerceAtMost(24))
+        ).distinctBy { it.tmdbId }.take(limit.coerceAtMost(80))
     }
 
     actual fun tidyAdultItems(
@@ -546,6 +543,22 @@ internal actual object OnDemandStore {
     actual fun hasLearnedPrefixes(playlistId: String): Boolean = database.access { db ->
         ensureSchema(db)
         db.query("SELECT 1 FROM prefixes WHERE pl = ? LIMIT 1", listOf(playlistId)) { it.int(0) }.isNotEmpty()
+    }
+
+    actual fun tidyByUid(kind: VodKind, uids: Collection<String>, providers: Set<String>, excluded: Set<String>): List<VodItem> = database.access { db ->
+        ensureSchema(db)
+        if (uids.isEmpty() || providers.isEmpty()) return@access emptyList()
+        val out = ArrayList<VodItem>()
+        val where = tidyWhere(kind, providers, excluded)
+        for (playlist in providers) {
+            val prefix = "${kind.key}:$playlist:"
+            val ids = uids.asSequence().filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.distinct().toList()
+            for (chunk in ids.chunked(200)) {
+                out += query(db, "SELECT * FROM items WHERE kind = ? AND pl = ? AND id IN (${chunk.joinToString(",") { "?" }}) AND $where",
+                    listOf(kind.key, playlist) + chunk)
+            }
+        }
+        out.distinctBy { it.uid }
     }
 
     actual fun loadPrefixes(): Set<String> = database.access { db ->

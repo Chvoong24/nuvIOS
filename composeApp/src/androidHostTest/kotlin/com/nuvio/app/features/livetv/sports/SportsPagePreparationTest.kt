@@ -20,7 +20,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SportsPagePreparationTest {
     private val hour = 3_600_000L
     private val day = 24 * hour
@@ -39,7 +44,7 @@ class SportsPagePreparationTest {
 
     private fun match(id: String, from: Long = now - hour, until: Long = now + hour) = ChannelMatch(
         LiveChannel(id, "test", "Test", id, null, null, null, "test", "Test", 1, "https://example.invalid/test"),
-        100, "Test", EpgProgram(from, until, id), null, false,
+        100, MatchReason.Legacy("Test"), EpgProgram(from, until, id), null, false,
     )
 
     private fun inputs(events: List<SportsEvent>, sport: String? = null, filter: Boolean = false,
@@ -72,6 +77,7 @@ class SportsPagePreparationTest {
         val events = listOf(
             event("before", at = start - 1), event("first", at = start), event("last", at = start + day - 1),
             event("next", at = start + day), event("old-live", at = start - day, state = GameState.LIVE),
+            event("past-midnight", at = start - hour, state = GameState.LIVE),
             event("week", at = start - day, timed = false, state = GameState.LIVE, end = start + day),
             event("ended", at = start - day, timed = false, state = GameState.POST, end = now - 1),
             event("no-end", at = start - 1, timed = false, state = GameState.LIVE),
@@ -80,6 +86,7 @@ class SportsPagePreparationTest {
         )
         val page = equivalent(inputs(events))
         assertEquals(listOf("week", "no-end"), page.sections.weekLong.map { it.id })
+        assertEquals(listOf("past-midnight"), page.sections.live.map { it.id })
         assertEquals(listOf("off", "date-pre", "first", "last"), page.sections.upcoming.map { it.id })
         assertEquals(listOf("done", "ended"), page.sections.finished.map { it.id })
     }
@@ -268,7 +275,7 @@ class SportsPagePreparationTest {
                     val finished = if (ev.hasTime) ev.startMs else minOf(ev.endMs ?: ev.startMs, now)
                     finished in dayStart until dayEnd
                 }
-                ev.hasTime -> ev.startMs in dayStart until dayEnd
+                ev.hasTime -> SportsEventListings.dayMoment(ev, now) in dayStart until dayEnd
                 ev.state == GameState.PRE -> ev.startMs in dayStart until dayEnd
                 else -> dayEnd > now && ev.startMs < dayEnd && (ev.endMs ?: (ev.startMs + 1)) >= dayStart
             }

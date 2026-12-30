@@ -167,6 +167,7 @@ fun LiveTvScreen(
     onPlayChannel: (LiveChannel, nowTitle: String?) -> Unit,
     onOpenGuide: () -> Unit,
     onOpenSettings: () -> Unit,
+    onAddPlaylist: () -> Unit,
     /** Replay the show on now from its beginning (catch-up). */
     onPlayCatchup: (LiveChannel, EpgProgram) -> Unit = { _, _ -> },
     /** Opens On Demand (your providers' movies and series). */
@@ -405,7 +406,7 @@ fun LiveTvScreen(
                     }
                 }
             } else if (livePlaylistIds.isEmpty() && !nonLiveSearch) {
-                item { EmptyLiveTv(onOpenSettings) }
+                item { EmptyLiveTv(onAddPlaylist) }
             } else if (searching && query.isNotBlank()) {
                 guideSearchSources.forEach { source ->
                     when (source) {
@@ -538,7 +539,7 @@ fun LiveTvScreen(
 }
 
 @Composable
-private fun EmptyLiveTv(onOpenSettings: () -> Unit) {
+private fun EmptyLiveTv(onAddPlaylist: () -> Unit) {
     val tokens = MaterialTheme.nuvio
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = NuvioTokens.Space.s48, horizontal = NuvioTokens.Space.s16),
@@ -549,7 +550,7 @@ private fun EmptyLiveTv(onOpenSettings: () -> Unit) {
         Text(stringResource(Res.string.livetv_empty_title), style = MaterialTheme.typography.titleLarge, color = tokens.colors.textPrimary)
         Text(stringResource(Res.string.livetv_empty_body), style = MaterialTheme.typography.bodyMedium, color = tokens.colors.textMuted)
         Spacer(Modifier.height(NuvioTokens.Space.s8))
-        NuvioPrimaryButton(text = stringResource(Res.string.livetv_add_playlist), onClick = onOpenSettings)
+        NuvioPrimaryButton(text = stringResource(Res.string.livetv_add_playlist), onClick = onAddPlaylist)
     }
 }
 
@@ -739,7 +740,7 @@ internal fun ChannelRow(
     val current = nowNext?.now
     val liveGames by SportsLive.byChannel.collectAsStateWithLifecycle()
     val sportsSettings by SportsRepository.settings.collectAsStateWithLifecycle()
-    val game = liveGames[channel.key]?.takeIf { it.state == GameState.LIVE && !sportsSettings.hideScores && sportsSettings.scoreOnInfoBar }
+    val game = liveGames[channel.key]?.takeIf { it.state == GameState.LIVE && !sportsSettings.hideScores && sportsSettings.scoresOnChannels }
     Row(
         modifier = modifier
             .fillMaxWidth()

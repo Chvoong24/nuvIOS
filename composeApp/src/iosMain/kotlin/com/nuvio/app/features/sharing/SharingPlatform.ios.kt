@@ -104,7 +104,7 @@ internal actual object SharingPlatform {
                 SharingTransactions.changes,
             ) { roster, epoch -> roster to epoch }.collect { (roster, epoch) ->
                 if (epoch % 2L != 0L) return@collect
-                val pending = LiveTvPreferences.rawData.value.filterKeys { it.startsWith(SharingTransfer.PREFIX + "mobile_") }
+                val pending = LiveTvPreferences.rawData.value.filterKeys { SharingTransfer.bridge(it) != null }
                 val attempt = pending.hashCode() to roster.hashCode()
                 if (pending.isEmpty() || attempt == lastAttempt) return@collect
                 val token = runCatching { SharingTransactions.begin() }.getOrNull() ?: return@collect
@@ -195,7 +195,7 @@ internal actual object SharingPlatform {
                 SharingTransfer.wire(field, profile),
                 SharingTransfer.entry(
                     field, profile, values[field.id],
-                    if (field.profiled && SharingPolicy.current.scope(field, profile) != SharingScope.ALL_PROFILES) ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profile }?.id else null,
+                    if (!SharingTransfer.withTv(field) && field.profiled && SharingPolicy.current.scope(field, profile) != SharingScope.ALL_PROFILES) ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profile }?.id else null,
                 ),
             )
         }
@@ -205,7 +205,7 @@ internal actual object SharingPlatform {
         val entries = data.mapNotNull { (k, v) -> SharingTransfer.incoming(k, v, backup) }
         val profiles = profiles().toSet()
         val existing = entries.filter { e ->
-            e.profile in profiles && (!e.field.profiled || e.shared || e.identity != null && ProfileRepository.state.value.profiles.any { it.profileIndex == e.profile && it.id == e.identity })
+            e.profile in profiles && (!e.field.profiled || e.shared || e.identity == null && SharingTransfer.withTv(e.field) || e.identity != null && ProfileRepository.state.value.profiles.any { it.profileIndex == e.profile && it.id == e.identity })
         }
         if (existing.isEmpty()) return
         var rules = SharingPolicy.current

@@ -12,6 +12,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,10 +23,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
+import com.nuvio.app.core.ui.DialogButton
+import com.nuvio.app.core.ui.DialogButtons
+import com.nuvio.app.core.ui.LocalInlineDialogSurface
+import com.nuvio.app.core.ui.usesNativeNuvioBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.features.streams.quality.LowQualityGroups
 import com.nuvio.app.features.streams.quality.QualityRules
 import com.nuvio.app.features.streams.quality.QualitySettings
+import com.nuvio.app.features.streams.quality.QualitySettingsState
 import com.nuvio.app.features.streams.quality.StreamListSort
 import com.nuvio.app.features.streams.quality.TrashReleaseGroups
 import nuvio.composeapp.generated.resources.*
@@ -90,12 +97,23 @@ private enum class QualityDialog { LOW_GROUPS, TRUSTED_GROUPS }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QualityRulesSheet(isTablet: Boolean, onDismiss: () -> Unit) {
-    val state by QualitySettings.state.collectAsStateWithLifecycle()
+    val inline = usesNativeNuvioBottomSheet
+    val legacyState by QualitySettings.state.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var picker by rememberSaveable { mutableStateOf<DebridStreamPicker?>(null) }
     var dialog by rememberSaveable { mutableStateOf<QualityDialog?>(null) }
-    val rules = state.rules
     NuvioModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        val state by QualitySettings.state.collectAsState()
+        val rules = state.rules
+        if (inline && (picker != null || dialog != null)) {
+            Column(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = NuvioTokens.Space.s16)) {
+                CompositionLocalProvider(LocalInlineDialogSurface provides true) {
+                    QualityRulesPicker(state, picker, dialog, onDismiss = { picker = null; dialog = null })
+                }
+            }
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { picker = null; dialog = null }) }
+            return@NuvioModalBottomSheet
+        }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             Text(
                 stringResource(Res.string.quality_rules_title),
@@ -158,12 +176,22 @@ private fun QualityRulesSheet(isTablet: Boolean, onDismiss: () -> Unit) {
             Spacer(Modifier.height(NuvioTokens.Space.s24))
         }
     }
+    if (!inline) QualityRulesPicker(legacyState, picker, dialog, onDismiss = { picker = null; dialog = null })
+}
+
+@Composable
+private fun QualityRulesPicker(
+    state: QualitySettingsState,
+    picker: DebridStreamPicker?,
+    dialog: QualityDialog?,
+    onDismiss: () -> Unit,
+) {
     picker?.let { p ->
         DebridStreamPreferenceDialog(
             picker = p,
-            preferences = rules,
+            preferences = state.rules,
             onPreferencesChanged = QualitySettings::setRules,
-            onDismiss = { picker = null },
+            onDismiss = onDismiss,
         )
     }
     when (dialog) {
@@ -173,13 +201,13 @@ private fun QualityRulesSheet(isTablet: Boolean, onDismiss: () -> Unit) {
             options = LowQualityGroups.entries.toList(),
             label = { stringResource(lowQualityLabel(it)) },
             onSelected = QualitySettings::setLowQuality,
-            onDismiss = { dialog = null },
+            onDismiss = onDismiss,
         )
         QualityDialog.TRUSTED_GROUPS -> DebridTextListDialog(
             title = stringResource(Res.string.quality_trusted_groups_title),
             selectedValues = state.trustedGroups,
             onSelected = QualitySettings::setTrustedGroups,
-            onDismiss = { dialog = null },
+            onDismiss = onDismiss,
         )
         null -> Unit
     }

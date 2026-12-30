@@ -36,27 +36,6 @@ import nuvio.composeapp.generated.resources.livetv_stalker_err_update_failed
 import nuvio.composeapp.generated.resources.livetv_stalker_err_vpn_protection
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
-import nuvio.composeapp.generated.resources.livetv_stalker_err_account_blocked
-import nuvio.composeapp.generated.resources.livetv_stalker_err_ambiguous_files
-import nuvio.composeapp.generated.resources.livetv_stalker_err_auth_failed
-import nuvio.composeapp.generated.resources.livetv_stalker_err_auth_required
-import nuvio.composeapp.generated.resources.livetv_stalker_err_connection_failed_generic
-import nuvio.composeapp.generated.resources.livetv_stalker_err_device_auth
-import nuvio.composeapp.generated.resources.livetv_stalker_err_engine
-import nuvio.composeapp.generated.resources.livetv_stalker_err_guide_timezone
-import nuvio.composeapp.generated.resources.livetv_stalker_err_invalid_config
-import nuvio.composeapp.generated.resources.livetv_stalker_err_invalid_response
-import nuvio.composeapp.generated.resources.livetv_stalker_err_link_unavailable
-import nuvio.composeapp.generated.resources.livetv_stalker_err_network
-import nuvio.composeapp.generated.resources.livetv_stalker_err_pagination
-import nuvio.composeapp.generated.resources.livetv_stalker_err_route_mismatch
-import nuvio.composeapp.generated.resources.livetv_stalker_err_save_failed
-import nuvio.composeapp.generated.resources.livetv_stalker_err_stale_session
-import nuvio.composeapp.generated.resources.livetv_stalker_err_timed_out
-import nuvio.composeapp.generated.resources.livetv_stalker_err_too_large
-import nuvio.composeapp.generated.resources.livetv_stalker_err_unsupported
-import nuvio.composeapp.generated.resources.livetv_stalker_err_update_failed
-import nuvio.composeapp.generated.resources.livetv_stalker_err_vpn_protection
 
 /** One in-memory session per configured source and network route. Never stores temporary links. */
 internal object StalkerGateway {
@@ -276,6 +255,7 @@ class StalkerMediaPolicy internal constructor(
     /** Android installs one protected connection pool per context, never per HLS piece. */
     internal val platformTransport = atomic<Any?>(null)
     override fun toString(): String = "StalkerMediaPolicy(<redacted>)"
+    val boxUserAgent: String get() = authorization.boxUserAgent
     fun headersFor(actualUrl: String): Map<String, String> {
         if (requireHttps && !actualUrl.startsWith("https://", true)) throw StalkerException(StalkerError.LINK_UNAVAILABLE)
         if (!stillCurrent()) throw StalkerException(StalkerError.STALE_SESSION)

@@ -115,7 +115,7 @@
     <string name="livetv_weekday_fri">周五</string>
     <string name="livetv_weekday_sat">周六</string>
     <string name="livetv_weekday_sun">周日</string>
-    <string name="livetv_sports_leagues_remove_desc">移除你不想再看到的联赛。移除后将一直隐藏，直到你重新添加。你关注的联赛始终显示。</string>
+    <string name="livetv_sports_leagues_remove_desc">移除你不想再看到的联赛。移除后将一直隐藏，直到你重新添加。</string>
     <string name="livetv_sports_search_leagues">搜索联赛</string>
     <string name="livetv_sports_no_leagues_match">没有匹配的联赛</string>
     <string name="livetv_sports_on_all_events">全部赛事</string>

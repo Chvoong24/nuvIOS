@@ -1,8 +1,5 @@
 package com.nuvio.app.features.settings
 
-import com.nuvio.app.features.livetv.ui.musicSettingsContent
-import com.nuvio.app.features.livetv.ui.nuTubeSettingsContent
-import com.nuvio.app.phoneMenuSettingsContent
 import com.nuvio.app.core.build.AppFeaturePolicy
 
 import androidx.compose.foundation.layout.Arrangement
@@ -74,7 +71,6 @@ import com.nuvio.app.features.debrid.DebridSettings
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSettingsItem
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
-import com.nuvio.app.features.livetv.ui.liveTvSettingsContent
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.mdblist.MdbListSettings
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
@@ -99,7 +95,6 @@ import com.nuvio.app.navigation.LocalUseNativeNavigation
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.isIos
-import com.nuvio.app.features.downloads.downloadsSettingsContent
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_settings_page_root
 import kotlinx.coroutines.delay
@@ -126,14 +121,7 @@ private fun SettingsPage.isEnabledByPolicy(): Boolean =
         SettingsPage.Usenet, SettingsPage.UsenetSorting, SettingsPage.UsenetDiagnostics, SettingsPage.UsenetStats ->
             UsenetRepository.isSupported
         SettingsPage.PlaybackBuffer -> !isIos
-        SettingsPage.NuTube -> com.nuvio.app.features.livetv.ui.MediaPages.videosAvailable
-        SettingsPage.Music -> com.nuvio.app.features.livetv.ui.MediaPages.available
-        SettingsPage.Downloads -> if (isIos) {
-            com.nuvio.app.features.livetv.ui.MediaPages.downloadsOptions != null
-        } else {
-            true
-        }
-        SettingsPage.PhoneMenu -> com.nuvio.app.PhoneMenu.supported
+        SettingsPage.ExtrasMedia -> extrasHeadings(this).isNotEmpty()
         else -> true
     }
 
@@ -650,6 +638,7 @@ private fun MobileSettingsScreen(
         }
 
         val watchPartyRowClick = watchPartyRow(onWatchPartyClick)
+        val extrasSelection = rememberExtrasSelection(page, settingTitle)
         SettingsSearchLanding(settingTitle, listState, headerPadding = if (showInternalHeader) 68.dp else 0.dp) {
         NuvioScreen(
             titleAddsStatusBar = showInternalHeader,
@@ -860,19 +849,17 @@ private fun MobileSettingsScreen(
                     mdbListConnected = mdbListConnected,
                     onCommentsEnabledChange = TraktCommentsSettings::setEnabled,
                 )
-                SettingsPage.LiveTv -> liveTvSettingsContent(
-                    isTablet = false,
-                    onOpenSync = { com.nuvio.app.features.sharing.SharingLaunch.openSection.value = SHARING_SYNC; com.nuvio.app.features.sharing.SharingLaunch.pending.value = true },
-                    onIosAvailabilityClick = { onPageChange(SettingsPage.IosAvailability) },
-                )
-                SettingsPage.NuTube -> nuTubeSettingsContent(isTablet = false)
-                SettingsPage.Music -> musicSettingsContent(isTablet = false)
-                SettingsPage.Downloads -> if (isIos) {
-                    item { com.nuvio.app.features.livetv.ui.MediaPages.downloadsOptions?.invoke(false) }
-                } else {
-                    downloadsSettingsContent(isTablet = false)
-                }
-                SettingsPage.PhoneMenu -> phoneMenuSettingsContent(isTablet = false)
+                SettingsPage.LiveTv -> extrasHubContent(isTablet = false, onPageClick = { onPageChange(it) })
+                SettingsPage.ExtrasChannels,
+                SettingsPage.ExtrasGuide,
+                SettingsPage.ExtrasWatching,
+                SettingsPage.ExtrasSports,
+                SettingsPage.ExtrasMovies,
+                SettingsPage.ExtrasRecordings,
+                SettingsPage.ExtrasMedia,
+                SettingsPage.ExtrasHome,
+                SettingsPage.ExtrasParental,
+                SettingsPage.ExtrasInternet -> extrasPageContent(page, extrasSelection, isTablet = false)
             }
         }
         }
@@ -979,6 +966,8 @@ private fun TabletSettingsScreen(
         if (page.opensInlineOnTablet) {
             selectedCategory = page.category.name
         }
+        // Its place in the side list already shows the categories, so the page of them isn't needed here.
+        if (page == SettingsPage.LiveTv) onPageChange(SettingsPage.Root)
     }
 
     fun openInlinePage(page: SettingsPage) {
@@ -1087,6 +1076,7 @@ private fun TabletSettingsScreen(
                 }
             }
             val watchPartyRowClick = watchPartyRow(onWatchPartyClick)
+            val extrasSelection = rememberExtrasSelection(page, settingTitle)
             SettingsSearchLanding(settingTitle, listState, headerPadding = 0.dp) {
             NuvioReorderableLazyColumn(
                 state = listState,
@@ -1313,19 +1303,17 @@ private fun TabletSettingsScreen(
                         mdbListConnected = mdbListConnected,
                         onCommentsEnabledChange = TraktCommentsSettings::setEnabled,
                     )
-                    SettingsPage.LiveTv -> liveTvSettingsContent(
-                        isTablet = true,
-                        onOpenSync = { com.nuvio.app.features.sharing.SharingLaunch.openSection.value = SHARING_SYNC; com.nuvio.app.features.sharing.SharingLaunch.pending.value = true },
-                        onIosAvailabilityClick = { openInlinePage(SettingsPage.IosAvailability) },
-                    )
-                    SettingsPage.NuTube -> nuTubeSettingsContent(isTablet = true)
-                    SettingsPage.Music -> musicSettingsContent(isTablet = true)
-                    SettingsPage.Downloads -> if (isIos) {
-                        item { com.nuvio.app.features.livetv.ui.MediaPages.downloadsOptions?.invoke(true) }
-                    } else {
-                        downloadsSettingsContent(isTablet = true)
-                    }
-                    SettingsPage.PhoneMenu -> phoneMenuSettingsContent(isTablet = true)
+                    SettingsPage.LiveTv -> extrasHubContent(isTablet = true, onPageClick = { openInlinePage(it) })
+                    SettingsPage.ExtrasChannels,
+                    SettingsPage.ExtrasGuide,
+                    SettingsPage.ExtrasWatching,
+                    SettingsPage.ExtrasSports,
+                    SettingsPage.ExtrasMovies,
+                    SettingsPage.ExtrasRecordings,
+                    SettingsPage.ExtrasMedia,
+                    SettingsPage.ExtrasHome,
+                    SettingsPage.ExtrasParental,
+                    SettingsPage.ExtrasInternet -> extrasPageContent(page, extrasSelection, isTablet = true)
                 }
             }
             }

@@ -120,7 +120,7 @@
     <string name="livetv_weekday_fri">Pén</string>
     <string name="livetv_weekday_sat">Szo</string>
     <string name="livetv_weekday_sun">Vas</string>
-    <string name="livetv_sports_leagues_remove_desc">Távolítsd el azokat a ligákat, amelyeket soha nem szeretnél látni. Eltüntetve maradnak, amíg vissza nem adod őket. A követett ligák mindig megjelennek.</string>
+    <string name="livetv_sports_leagues_remove_desc">Távolítsd el azokat a ligákat, amelyeket soha nem szeretnél látni. Eltüntetve maradnak, amíg vissza nem adod őket.</string>
     <string name="livetv_sports_search_leagues">Ligák keresése</string>
     <string name="livetv_sports_no_leagues_match">Nincs találat a ligák között</string>
     <string name="livetv_sports_on_all_events">Minden eseménynél</string>

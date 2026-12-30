@@ -67,7 +67,8 @@ internal object HomeLiveRowsData {
 
     private val channelRows = HomeLiveRows.shownRows.map { l -> l.filter { it.kind == HomeLiveRow.KIND_CHANNELS } }.distinctUntilChanged()
     private val sportsRows = HomeLiveRows.shownRows.map { l -> l.filter { it.kind == HomeLiveRow.KIND_SPORTS } }.distinctUntilChanged()
-    private val vodRows = HomeLiveRows.shownRows.map { l -> l.filter { it.kind == HomeLiveRow.KIND_VOD } }.distinctUntilChanged()
+    private val vodRows = HomeLiveRows.shownRows.map { l -> l.filter { it.kind == HomeLiveRow.KIND_VOD && !TidyHomeRows.isTidy(it.source) } }.distinctUntilChanged()
+    private val tidyRows = HomeLiveRows.shownRows.map { l -> l.filter { it.kind == HomeLiveRow.KIND_VOD && TidyHomeRows.isTidy(it.source) } }.distinctUntilChanged()
 
     /** Each channels row's channels before what's on is filled in, by row id. */
     private val selections: StateFlow<Map<String, List<LiveChannel>>> = combine(
@@ -130,7 +131,7 @@ internal object HomeLiveRowsData {
 
     private val _vodItems = MutableStateFlow<Map<String, List<VodItem>>>(emptyMap())
 
-    /** Each On Demand row's titles, by row id. */
+    /** Each On Demand row's titles, by row id (Tidy View's rows are in [HomeTidyRowsData]). */
     val vodItems: StateFlow<Map<String, List<VodItem>>> = _vodItems
 
     private var started = false
@@ -139,6 +140,7 @@ internal object HomeLiveRowsData {
         if (started) return
         started = true
         HomeSavedRowsData.start()
+        HomeTidyRowsData.start(scope, tidyRows)
         // A configured Home channel row needs the saved list now instead of waiting for the
         // background startup read after the first screen.
         scope.launch {
@@ -192,7 +194,8 @@ internal object HomeLiveRowsData {
                 combine(HomeLiveRows.shownRows, channelEntries, sportsFallback, vodItems) { rows, channels, sports, vod -> Triple(rows, channels, sports) to vod },
                 HomeSavedRowsData.downloads.map { it.isEmpty() }.distinctUntilChanged(),
                 HomeSavedRowsData.recordings.map { it.entries.isEmpty() }.distinctUntilChanged(),
-            ) { (live, vod), noDownloads, noRecordings ->
+                combine(HomeTidyRowsData.cards, HomeTidyRowsData.tiles) { cards, tiles -> cards.filterValues { it.isNotEmpty() }.keys + tiles.filterValues { it.isNotEmpty() }.keys }.distinctUntilChanged(),
+            ) { (live, vod), noDownloads, noRecordings, tidy ->
                 val (rows, channels, sports) = live
                 rows.filter { r ->
                     when (r.kind) {
@@ -200,7 +203,7 @@ internal object HomeLiveRowsData {
                         HomeLiveRow.KIND_SPORTS -> sports[r.id].isNullOrEmpty()
                         HomeLiveRow.KIND_DOWNLOADS -> noDownloads
                         HomeLiveRow.KIND_RECORDINGS -> noRecordings
-                        else -> vod[r.id].isNullOrEmpty()
+                        else -> if (TidyHomeRows.isTidy(r.source)) r.id !in tidy else vod[r.id].isNullOrEmpty()
                     }
                 }.mapTo(HashSet()) { it.id } as Set<String>
             }.distinctUntilChanged().collect { HomeLiveRows.setEmptyRows(it) }

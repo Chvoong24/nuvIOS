@@ -397,8 +397,10 @@ internal object SportsRepository {
     private fun dedupeKey(ev: SportsEvent): String = ev.espnId?.let { "e:$it" } ?: ev.id
 
     private val _matches = MutableStateFlow<Map<String, List<ChannelMatch>>>(emptyMap())
-    private val visibleChannelMatches = combine(_matches, guideExclusions) { matches, excluded ->
-        excluded.visibleMatches(matches)
+    /** Channels found for a live game whose guide has had something else on for a while, by game (see [findMovedOn]). */
+    private val _movedOn = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private val visibleChannelMatches = combine(_matches, guideExclusions, _movedOn) { matches, excluded, movedOn ->
+        excluded.visibleMatches(matches).withMovedOn(movedOn)
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private val _addonLive = MutableStateFlow<Map<String, List<ChannelMatch>>>(emptyMap())
@@ -414,13 +416,13 @@ internal object SportsRepository {
         channelRanking,
     ) { channels, region, addon, ranking ->
         val m = if (ranking == null && region.isBlank()) channels else channels.mapValues { (_, list) ->
-            ChannelRegions.regionFirst(orderSportsMatches(list, ranking), region)
+            ChannelRegions.regionFirst(orderSportsMatches(list, ranking), region).doubtfulLast()
         }
         // Keep addons after your playlist channels until you customize Channel Order.
         if (addon.isEmpty()) m else HashMap(m).apply {
             for ((id, extra) in addon) if (extra.isNotEmpty()) {
                 put(id, if (ranking == null) m[id].orEmpty() + extra else
-                    ChannelRegions.regionFirst(orderSportsMatches(channels[id].orEmpty() + extra, ranking), region))
+                    ChannelRegions.regionFirst(orderSportsMatches(channels[id].orEmpty() + extra, ranking), region).doubtfulLast())
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
@@ -726,6 +728,26 @@ internal object SportsRepository {
             )
         }
         scope.launch { runCatching { matchLoop() } }
+        scope.launch { SportsSpreads.wanted.collect { spreadLookup.want(it) } }
+        // The spreads outlive a restart, so a game's line from before its start is still there during it.
+        scope.launch {
+            runCatching { LiveTvFiles.readSmall(DIR, SPREADS_FILE)?.let { SportsSpreads.load(it, LiveTvClock.nowMs()) } }
+            val loaded = SportsSpreads.lines.value
+            SportsSpreads.lines.collectLatest { lines ->
+                if (lines === loaded) return@collectLatest
+                delay(3_000)
+                runCatching { LiveTvFiles.writeSmall(DIR, SPREADS_FILE, SportsSpreads.encode(lines)) }
+            }
+        }
+    }
+
+    private const val SPREADS_FILE = "spreads.json"
+
+    /** Games on screen without their line (only asked for with Point Spread on, see [SportsSpreads.want]). */
+    private val spreadLookup = SportsSpreadLookup(scope) { game ->
+        val league = SportsCatalog.league(game.leagueId)
+        val id = game.espnId
+        if (league == null || id == null) null else feeds.gameOdds(league, id)?.let { SportsSpreads.readOdds(it, game) }
     }
 
     /** The Sports page (or a game) is on screen: keep scores fresh. */
@@ -845,7 +867,7 @@ internal object SportsRepository {
      */
     fun activeLeagues(s: SportsSettings = settings.value, f: SportsFollows = follows.value): List<League> {
         val mine = followedLeagueIds(f)
-        return SportsCatalog.ordered(s).filter { SportsCatalog.shown(it, s) || it.id in mine }
+        return SportsCatalog.ordered(s).filter { SportsCatalog.isOn(it, s, mine) }
     }
 
     /** Every built-in league ESPN has data for, region and follows aside: the fetch scope. */
@@ -1029,7 +1051,7 @@ internal object SportsRepository {
             val nearNow = evs.any { it.startMs in (now - 6 * HOUR)..(now + 6 * HOUR) }
             val mine = l.id in followed || l.id in alerts
             val shown = SportsCatalog.shown(l, s)
-            val playing = l.id in pinnedLeagues || (l.id in playingLeagues && s.scoreOnInfoBar)
+            val playing = l.id in pinnedLeagues || (l.id in playingLeagues && s.scoresOnChannels)
             val urgent = l.id in requested || playing || (live && (viewing || mine))
             val interval = when {
                 l.id in requested -> 20_000L
@@ -2035,6 +2057,25 @@ internal object SportsRepository {
         LiveTvLoadReport.add("Sports matching waited ${(LiveTvClock.nowMs() - t0) / 1000} s while video was playing")
     }
 
+    /**
+     * A channel found for a game that's still on, whose own listing is over and whose guide now has something else
+     * entirely ("WTGL Golf" after the basketball): it goes after the game's other channels.
+     */
+    private fun findMovedOn(evs: Map<String, SportsEvent>, now: Long, guideNow: Long) {
+        val over = HashMap<String, List<ChannelMatch>>()
+        for ((id, list) in _matches.value) {
+            if (evs[id]?.state != GameState.LIVE) continue
+            val ended = list.filter { m -> m.score < 150 && m.program?.let { it.stopMs + OVERRUN_GRACE_MS <= now } == true }
+            if (ended.isNotEmpty()) over[id] = ended
+        }
+        val onNow = if (over.isEmpty()) emptyMap() else
+            runCatching { EpgStore.nowNext(over.values.flatten().map { it.channel.key }.distinct(), guideNow) }.getOrDefault(emptyMap())
+        _movedOn.value = over.mapValues { (id, list) ->
+            list.filter { m -> onNow[m.channel.key]?.now?.let { !SportsMatcher.couldBeGame(evs.getValue(id), it) } == true }
+                .mapTo(HashSet()) { it.channel.key }
+        }.filterValues { it.isNotEmpty() }
+    }
+
     private val saveMatchLock = SynchronizedObject()
     private const val MATCH_STATE_FILE = "match_state_v1.json"
     private const val MATCH_STATE_MAX_BYTES = 4 * 1024 * 1024
@@ -2447,6 +2488,7 @@ internal object SportsRepository {
         }
         collect(_matches.value)
         collect(_addonLive.value)
+        findMovedOn(evs, LiveTvClock.nowMs(), guideNow)
         val out = HashMap<String, SportsEvent>()
         val cards = HashMap<String, SportsEvent>()
         for ((key, found) in perChannel) {
@@ -2831,23 +2873,24 @@ internal object SportsRepository {
     fun setShowInSidebar(on: Boolean) = prefs.setSportsShowInSidebar(on)
 
     /** Turn a league on or off for All Events (Edit League List); a league just turned on is fetched right away. */
-    fun toggleLeagueShown(league: League) {
-        updateSettings { SportsCatalog.toggleShown(league, it) }
+    fun setLeagueShown(league: League, on: Boolean) {
+        val mine = followedLeagueIds(follows.value)
+        updateSettings { SportsCatalog.withOn(league, on, mine, it) }
         kick.update { it + 1 }
     }
 
-    /** Turns all of [leagues] on or off for All Events (leagues you follow stay on). */
+    /** Turns all of [leagues] on or off for All Events (leagues you follow too; their games stay in My Sports). */
     fun setLeaguesShown(leagues: Collection<League>, on: Boolean) {
         val mine = followedLeagueIds(follows.value)
         updateSettings { SportsCatalog.setShown(leagues, on, mine, it) }
         kick.update { it + 1 }
     }
 
-    /** In your region and switched off (not counting leagues you follow): the "hidden" count on All Events. */
+    /** In your region (or on through something you follow) and switched off: the "hidden" count on All Events. */
     fun hiddenLeagueCount(s: SportsSettings = settings.value, f: SportsFollows = follows.value): Int {
         val region = SportsCatalog.regionOf(s)
         val mine = followedLeagueIds(f)
-        return SportsCatalog.all.count { region in it.regions && !SportsCatalog.shown(it, s) && it.id !in mine }
+        return SportsCatalog.all.count { (region in it.regions || it.id in mine) && !SportsCatalog.isOn(it, s, mine) }
     }
 
     fun updateFollows(transform: (SportsFollows) -> SportsFollows) {
@@ -2890,6 +2933,7 @@ internal object SportsRepository {
     fun setPins(ids: Collection<String>, on: Boolean) {
         val set = ids.toSet()
         val added = if (on) set.filter { it !in follows.value.pins } else emptyList()
+        if (on) showAgain(ids)
         updateFollows { f ->
             if (on) f.copy(pins = f.pins + ids.filter { it !in f.pins }, unpinned = f.unpinned - set, setUp = true)
             else f.copy(pins = f.pins.filter { it !in set }, unpinned = f.unpinned + set)
@@ -2897,8 +2941,14 @@ internal object SportsRepository {
         added.forEach { id -> SportsCatalog.league(id)?.let { GameAlerts.onFollowed(it.name) } }
     }
 
+    /** Following a whole league turns it back on in All Events, if you had turned it off there. */
+    private fun showAgain(ids: Collection<String>) {
+        if (ids.any { "-$it" in settings.value.hiddenLeagues }) updateSettings { SportsCatalog.withoutOff(ids, it) }
+    }
+
     fun togglePin(leagueId: String) {
         val adding = leagueId !in follows.value.pins
+        if (adding) showAgain(listOf(leagueId))
         updateFollows { f ->
             if (leagueId in f.pins) f.copy(pins = f.pins - leagueId, unpinned = f.unpinned + leagueId)
             else f.copy(pins = f.pins + leagueId, unpinned = f.unpinned - leagueId, setUp = true)
@@ -2932,6 +2982,8 @@ internal object SportsRepository {
 
     fun markSetUp() = updateFollows { it.copy(setUp = true) }
 
+    fun markCardStyleAsked() = updateFollows { it.copy(cardStyleAsked = true) }
+
     fun isReminded(ev: SportsEvent): Boolean = follows.value.reminders.any { it.eventId == ev.id }
 
     fun toggleReminder(ev: SportsEvent) {
@@ -2956,7 +3008,7 @@ internal object SportsRepository {
 
     /** Whether [ev]'s reminder opens the game by itself: its own choice, else the setting. */
     fun switchesFor(ev: SportsEvent): Boolean =
-        follows.value.reminders.firstOrNull { it.eventId == ev.id }?.autoSwitch ?: settings.value.autoSwitch
+        follows.value.reminders.firstOrNull { it.eventId == ev.id }?.autoSwitch ?: settings.value.reminderPlaysGame
 
     fun dropReminder(eventId: String) = updateFollows { f -> f.copy(reminders = f.reminders.filterNot { it.eventId == eventId }) }
 
@@ -3023,7 +3075,7 @@ internal object SportsRepository {
     fun bestChannel(eventId: String): ChannelMatch? =
         visibleChannelMatches.value[eventId]?.let { own ->
             val ranking = BackupOrder.ranking(prefs.settings.value)
-            ChannelRegions.regionFirst(orderSportsMatches(own, ranking), settings.value.channelRegion)
+            ChannelRegions.regionFirst(orderSportsMatches(own, ranking), settings.value.channelRegion).doubtfulLast()
         }?.firstOrNull()
 
     /** Opened cards and explicit reminders still resolve when their listing source is hidden. */
@@ -3116,6 +3168,8 @@ object SportsLive {
     val byChannel = MutableStateFlow<Map<String, SportsEvent>>(emptyMap())
     /** Channel key -> the live game on it (with or without a score). */
     val cardByChannel = MutableStateFlow<Map<String, SportsEvent>>(emptyMap())
+    /** The channel and the game of the replay being opened, for its card while it loads. */
+    val replaying = MutableStateFlow<Pair<String, SportsEvent>?>(null)
     /** Channel key to the game picked to watch on it from its game page. */
     val picked = MutableStateFlow<Pair<String, String>?>(null)
     /** Every alert, in turn (several games can score or finish in one update; none is lost). */

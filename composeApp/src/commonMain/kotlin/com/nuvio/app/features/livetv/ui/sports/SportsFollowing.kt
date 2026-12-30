@@ -581,3 +581,80 @@ internal fun SportsSettingsSheet(settings: SportsSettings, onDismiss: () -> Unit
     }
     if (!inlinePicker && showAlerts) GameAlertsSheet(onDismiss = { showAlerts = false })
 }
+
+// The rows both this sheet and Settings › Live TV & extras › Sports show.
+
+@Composable
+internal fun SportsOnlyMyChannelsRow(settings: SportsSettings, isTablet: Boolean) {
+    SettingsSwitchRow(
+        title = stringResource(Res.string.livetv_sports_only_my_channels),
+        description = stringResource(Res.string.livetv_sports_only_my_channels_description),
+        checked = settings.onlyOnMyChannels,
+        isTablet = isTablet,
+        onCheckedChange = { on -> SportsRepository.updateSettings { it.copy(onlyOnMyChannels = on) } },
+    )
+}
+
+@Composable
+internal fun SportsHiddenGroupsRow(settings: SportsSettings, isTablet: Boolean) {
+    SettingsSwitchRow(
+        title = stringResource(Res.string.livetv_sports_include_hidden_groups),
+        description = stringResource(Res.string.livetv_sports_include_hidden_groups_description),
+        checked = settings.includeHiddenGroups,
+        isTablet = isTablet,
+        onCheckedChange = { on -> SportsRepository.updateSettings { it.copy(includeHiddenGroups = on) } },
+    )
+}
+
+@Composable
+internal fun SportsRegionRow(settings: SportsSettings, isTablet: Boolean) {
+    var pickRegion by remember { mutableStateOf(false) }
+    SettingsNavigationRow(
+        title = stringResource(Res.string.livetv_sports_region),
+        description = stringResource(SportsCatalog.regionName(SportsCatalog.regionOf(settings))),
+        isTablet = isTablet,
+        onClick = { pickRegion = true },
+    )
+    if (pickRegion) {
+        DialogSurface(onDismissRequest = { pickRegion = false }, title = stringResource(Res.string.livetv_sports_region)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+                DialogOption(text = stringResource(Res.string.livetv_sports_automatic_region, stringResource(SportsCatalog.regionName(SportsCatalog.deviceRegion()))), selected = settings.region.isBlank(), onClick = { SportsRepository.updateSettings { it.copy(region = "") }; pickRegion = false })
+                SportsCatalog.regions.forEach { (code, name) ->
+                    DialogOption(text = stringResource(name), selected = settings.region == code, onClick = { SportsRepository.updateSettings { it.copy(region = code) }; pickRegion = false })
+                }
+            }
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickRegion = false }) }
+        }
+    }
+}
+
+@Composable
+internal fun SportsChannelsFromRow(settings: SportsSettings, isTablet: Boolean) {
+    var pickChannels by remember { mutableStateOf(false) }
+    SettingsNavigationRow(
+        title = stringResource(Res.string.livetv_sports_channels_from),
+        description = stringResource(ChannelRegions.name(settings.channelRegion)),
+        isTablet = isTablet,
+        onClick = { pickChannels = true },
+    )
+    if (pickChannels) {
+        DialogSurface(onDismissRequest = { pickChannels = false }, title = stringResource(Res.string.livetv_sports_channels_from)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+                ChannelRegions.all.forEach { (code, name) ->
+                    DialogOption(text = stringResource(name), selected = settings.channelRegion == code, onClick = { if (SportsRepository.setChannelRegion(code)) pickChannels = false })
+                }
+            }
+            DialogButtons { DialogButton(text = stringResource(Res.string.action_cancel), onClick = { pickChannels = false }) }
+        }
+    }
+}
+
+@Composable
+internal fun SportsClearFixesRow(isTablet: Boolean, onDone: () -> Unit = {}) {
+    SettingsNavigationRow(
+        title = stringResource(Res.string.livetv_sports_clear_fixes),
+        description = stringResource(Res.string.livetv_sports_clear_fixes_description),
+        isTablet = isTablet,
+        onClick = { SportsRepository.clearFixes(); onDone() },
+    )
+}

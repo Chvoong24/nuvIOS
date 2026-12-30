@@ -120,7 +120,7 @@
     <string name="livetv_weekday_fri">sex</string>
     <string name="livetv_weekday_sat">sáb</string>
     <string name="livetv_weekday_sun">dom</string>
-    <string name="livetv_sports_leagues_remove_desc">Remova ligas que você nunca quer ver. Elas ficam fora até você adicioná-las de volta. As ligas que você segue sempre aparecem.</string>
+    <string name="livetv_sports_leagues_remove_desc">Remova ligas que você nunca quer ver. Elas ficam fora até você adicioná-las de volta.</string>
     <string name="livetv_sports_search_leagues">Pesquisar ligas</string>
     <string name="livetv_sports_no_leagues_match">Nenhuma liga encontrada</string>
     <string name="livetv_sports_on_all_events">Em todos os eventos</string>

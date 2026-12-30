@@ -264,7 +264,7 @@ internal object LiveTvKeys {
     const val vodDefaultSort = "vod_default_sort"
     const val onDemandPlayDirect = "on_demand_play_direct"
     const val onDemandArtworkSource = "phone_ondemand_artwork_source"
-    val ARTWORK_SOURCES = setOf("TMDB", "ADDONS", "PROVIDER")
+    val ARTWORK_SOURCES = setOf("TMDB", "TMDB_PICKED", "ADDONS", "PROVIDER")
     const val recordingStorage = "phone_recording_storage"
     const val recordingSpaceRule = "recording_space_rule"
     const val recordingOptimization = "recording_optimization"
@@ -317,6 +317,7 @@ internal object LiveTvKeys {
     const val panelRowOpens = "panel_row_opens"
     const val overlayKeepOpen = "overlay_keep_open"
     const val previewHomeChannels = "preview_home_channels"
+    const val rememberAudioTrack = "phone_remember_audio"
     const val muteHomePreview = "mute_home_preview"
     const val homePreviewMinutes = "home_preview_minutes"
     const val channelSurf = "channel_surf"
@@ -498,7 +499,7 @@ internal object LiveTvCodec {
                     xtreamServer = o.optString("xtreamServer"),
                     xtreamUsername = o.optString("xtreamUsername"),
                     xtreamPassword = o.optString("xtreamPassword"),
-                    xtreamBackupHosts = o.optJSONArray("xtreamBackupHosts")?.strings().orEmpty(),
+                    xtreamBackupHosts = o.optJSONArray("xtreamBackupHosts")?.strings(),
                     lastUpdatedMs = o.optLong("lastUpdatedMs"),
                     lastError = o.optString("lastError").ifBlank { null },
                     channelCount = o.optInt("channelCount"),
@@ -541,7 +542,7 @@ internal object LiveTvCodec {
                 put("fallbackUserAgent", s.fallbackUserAgent)
                 put("useEmbeddedEpg", s.useEmbeddedEpg)
                 put("xtreamServer", s.xtreamServer); put("xtreamUsername", s.xtreamUsername)
-                if (s.xtreamBackupHosts.isNotEmpty()) put("xtreamBackupHosts", JsonArray(s.xtreamBackupHosts.map(::JsonPrimitive)))
+                s.xtreamBackupHosts?.let { put("xtreamBackupHosts", JsonArray(it.map(::JsonPrimitive))) }
                 put("xtreamPassword", s.xtreamPassword)
                 if (s.guidesOff.isNotEmpty()) put("guidesOff", buildJsonArray { s.guidesOff.sorted().forEach { add(it) } })
                 put("linkServer", s.linkServer); put("linkUsername", s.linkUsername)
@@ -1553,6 +1554,7 @@ internal open class LiveTvPreferencesStore {
             panelRowOpens = p.str(LiveTvKeys.panelRowOpens) ?: d.panelRowOpens,
             overlayKeepOpen = p.bool(LiveTvKeys.overlayKeepOpen) ?: d.overlayKeepOpen,
             previewHomeChannels = p.bool(LiveTvKeys.previewHomeChannels) ?: d.previewHomeChannels,
+            rememberAudioTrack = p.bool(LiveTvKeys.rememberAudioTrack) ?: d.rememberAudioTrack,
             muteHomePreview = p.bool(LiveTvKeys.muteHomePreview) ?: d.muteHomePreview,
             homePreviewMinutes = p.int(LiveTvKeys.homePreviewMinutes) ?: d.homePreviewMinutes,
             channelSurf = p.bool(LiveTvKeys.channelSurf) ?: d.channelSurf,
@@ -1972,6 +1974,7 @@ internal open class LiveTvPreferencesStore {
         p[LiveTvKeys.panelRowOpens] = s.panelRowOpens
         p[LiveTvKeys.overlayKeepOpen] = s.overlayKeepOpen
         p[LiveTvKeys.previewHomeChannels] = s.previewHomeChannels
+        p[LiveTvKeys.rememberAudioTrack] = s.rememberAudioTrack
         p[LiveTvKeys.muteHomePreview] = s.muteHomePreview
         p[LiveTvKeys.homePreviewMinutes] = s.homePreviewMinutes
         p[LiveTvKeys.channelSurf] = s.channelSurf

@@ -154,7 +154,7 @@
     <string name="livetv_weekday_fri">vr</string>
     <string name="livetv_weekday_sat">za</string>
     <string name="livetv_weekday_sun">zo</string>
-    <string name="livetv_sports_leagues_remove_desc">Verwijder competities die je nooit wilt zien. Ze blijven weg tot je ze terugzet. Competities die je volgt worden altijd getoond.</string>
+    <string name="livetv_sports_leagues_remove_desc">Verwijder competities die je nooit wilt zien. Ze blijven weg tot je ze terugzet.</string>
     <string name="livetv_sports_search_leagues">Competities zoeken</string>
     <string name="livetv_sports_no_leagues_match">Geen competities gevonden</string>
     <string name="livetv_sports_on_all_events">Bij alle evenementen</string>

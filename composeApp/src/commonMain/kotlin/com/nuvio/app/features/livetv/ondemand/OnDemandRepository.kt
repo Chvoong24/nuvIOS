@@ -7,6 +7,7 @@ import com.nuvio.stalker.StalkerSeriesVariant
 import com.nuvio.stalker.StalkerException
 import com.nuvio.stalker.StalkerError
 import com.nuvio.app.features.addons.httpGetText
+import com.nuvio.app.features.livetv.data.XtreamVodItem
 import com.nuvio.app.features.livetv.data.LiveTvDirs
 import com.nuvio.app.features.livetv.data.LiveTvFiles
 import com.nuvio.app.features.livetv.data.LiveTvPreferences
@@ -34,7 +35,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -148,8 +151,14 @@ internal object OnDemandRepository {
         scope.launch { delay(1_500); refresh(force = false) }
     }
 
+    /** A full update is running or waiting its turn: pressing again would only queue another one. */
+    private val updatingAll = MutableStateFlow(false)
+    /** Playlists whose own update is running or waiting its turn. */
+    private val updatingOne = MutableStateFlow<Set<String>>(emptySet())
+
     fun refreshNow() {
-        scope.launch { refresh(force = true) }
+        if (!updatingAll.compareAndSet(false, true)) return
+        scope.launch { try { refresh(force = true) } finally { updatingAll.value = false } }
     }
 
     /** Config changes invalidate metadata and make the next catalog import immediately due. */
@@ -170,7 +179,10 @@ internal object OnDemandRepository {
 
     /** "Update now" on one playlist: re-imports just that provider's movies and series. */
     fun refreshNow(playlistId: String) {
-        scope.launch { delay(500); refresh(force = true, onlyId = playlistId) }
+        if (playlistId in updatingOne.getAndUpdate { it + playlistId }) return
+        scope.launch {
+            try { delay(500); refresh(force = true, onlyId = playlistId) } finally { updatingOne.update { it - playlistId } }
+        }
     }
 
     /**
@@ -358,7 +370,16 @@ internal object OnDemandRepository {
         }
         _status.value = OnDemandStatus(true, getString(if (series) Res.string.livetv_od_importing_series else Res.string.livetv_od_importing_movies, pl.name), silent = quietImport)
         val latest = VodTitles.latestYear()
-        val raw = xtream.vodItems(pl, series)
+        // False when part of the catalog didn't answer: titles not heard of this time are kept.
+        var complete = true
+        val raw = try {
+            xtream.vodItems(pl, series)
+        } catch (e: XtreamClient.XtreamListCutOff) {
+            // Some panels cut huge lists off part-way. Many small lists, one per category, get through.
+            val byCategory = vodItemsByCategory(pl, series, categories, e)
+            complete = byCategory.second
+            byCategory.first
+        }
         // No titles at all from a provider that had some: a bad reply, so the saved ones stay.
         if (raw.isEmpty() && withContext(Dispatchers.Default) { OnDemandStore.hasTitles(pl.id, kind) }) {
             error(getString(Res.string.livetv_xtream_empty_response))
@@ -381,10 +402,52 @@ internal object OnDemandRepository {
                 genre = x.genre,
             )
         }
-        val saved = withContext(Dispatchers.Default) { OnDemandStore.replace(pl.id, kind, categories, items) }
+        val saved = withContext(Dispatchers.Default) { OnDemandStore.replace(pl.id, kind, categories, items, keepUnlisted = !complete) }
         com.nuvio.app.features.livetv.model.LiveTvLoadReport.add("On Demand \"${pl.name}\": $saved $what, ${categories.size} categories from the provider")
         return saved
     }
+
+    /**
+     * The catalog asked for one category at a time, after the whole list was cut off ([cutOff]).
+     * The second value is false when some categories didn't answer. Stops early when the
+     * provider says it has had too many requests, or has stopped answering.
+     */
+    private suspend fun vodItemsByCategory(
+        pl: PlaylistSource,
+        series: Boolean,
+        categories: List<Pair<String, String>>,
+        cutOff: XtreamClient.XtreamListCutOff,
+    ): Pair<List<XtreamVodItem>, Boolean> {
+        if (categories.isEmpty()) throw cutOff
+        val what = if (series) "series" else "movies"
+        com.nuvio.app.features.livetv.model.LiveTvLoadReport.add("On Demand \"${pl.name}\": the $what list was cut off; asking one category at a time")
+        val out = ArrayList<XtreamVodItem>()
+        var complete = true
+        var failedInARow = 0
+        for ((category, _) in categories) {
+            val problem = try {
+                out.addAll(xtream.vodItems(pl, series, category))
+                null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: XtreamClient.XtreamListCutOff) {
+                out.addAll(e.received)
+                e
+            } catch (e: Exception) {
+                e
+            }
+            if (problem == null) {
+                failedInARow = 0
+                continue
+            }
+            complete = false
+            if (problem.message?.contains("429") == true || ++failedInARow >= MAX_FAILED_CATEGORIES) break
+        }
+        if (out.isEmpty()) throw cutOff
+        return out to complete
+    }
+
+    private const val MAX_FAILED_CATEGORIES = 5
 
     /**
      * An M3U playlist's movies or series. With a login the provider accepts, they come from the
@@ -804,7 +867,7 @@ internal object OnDemandRepository {
                     val episodes = runCatching { info(item) }
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()?.episodes.orEmpty()
                     val ep = episodes.firstOrNull { it.season == season && it.episode == episode }
-                        ?: episodes.takeIf { list -> list.map { it.season }.distinct().size == 1 }?.firstOrNull { it.episode == episode }
+                        ?: episodes.takeIf { flatListCovers(it, season) }?.firstOrNull { it.episode == episode }
                         ?: continue
                     out += OnDemandSource(
                         "${pl.name} · S${season}E${episode}" + if (ep.ext.isNotBlank()) " · ${ep.ext.uppercase()}" else "", ep.url, headers, item.displayTitle, item.year, pl.name, ep.ext,
@@ -1042,4 +1105,18 @@ internal object OnDemandRepository {
     private const val SEARCH_CHECK = 40
     /** Re-import each provider once a day. */
     private const val REFRESH_MS = 24L * 60 * 60 * 1000
+}
+
+/** A season that runs past this many episodes is a whole show listed flat, as daily shows are. */
+private const val LONGEST_USUAL_SEASON = 30
+
+/**
+ * Whether a provider's single-season list can stand for [season] (the TV app's rule). A list
+ * labelled by year can; one labelled 0 or 1 only for season 1, or when it runs far past a normal
+ * season. A list that's plainly another season can't.
+ */
+internal fun flatListCovers(episodes: List<VodEpisode>, season: Int): Boolean {
+    val only = episodes.map { it.season }.distinct().singleOrNull() ?: return false
+    if (only >= 100) return true
+    return only <= 1 && (season == 1 || episodes.maxOf { it.episode } > LONGEST_USUAL_SEASON)
 }

@@ -26,6 +26,7 @@ internal actual object OnDemandStore {
         categories: List<Pair<String, String>>,
         items: Sequence<VodItem>,
         publication: ((() -> Unit) -> Unit)?,
+        keepUnlisted: Boolean,
     ): Int = database.access { db ->
         ensureSchema(db)
         val existing = HashMap<String, ImportedItem>()
@@ -104,7 +105,7 @@ internal actual object OnDemandStore {
                 }
             }
 
-            if (unseen > 0) {
+            if (unseen > 0 && !keepUnlisted) {
                 db.withStatement("DELETE FROM items WHERE pl = ? AND kind = ? AND id = ?") { statement ->
                     existing.forEach { (id, state) ->
                         if (!state.seen) {

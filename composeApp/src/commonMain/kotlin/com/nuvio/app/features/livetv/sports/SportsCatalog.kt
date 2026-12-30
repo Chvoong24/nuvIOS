@@ -622,10 +622,28 @@ object SportsCatalog {
     fun withoutSmallMarks(s: String): String =
         if (s.none { it in SMALL }) s
         else s.replace(SMALL_RUN) { m -> if (plainOf(m.value).split(' ').filter { it.isNotBlank() }.all { it in SMALL_MARKS }) " " else m.value }
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(WHITE_SPACE_RUN, " ").trim()
 
     fun norm(s: String): String {
-        val plain = SportsPlatform.foldAccents(plainSmall(joinInitials(s)))
+        val joined = joinInitials(s)
+        // Guide descriptions are often ASCII. Keep the exact non-ASCII folding path for
+        // accented names and small capital marks, but avoid Foundation/regex work for ASCII.
+        if (joined.all { it in ' '..'~' || it == '\t' || it == '\n' || it == '\r' }) {
+            return buildString(joined.length + 2) {
+                append(' ')
+                for (ch in joined) when (ch) {
+                    in 'a'..'z', in '0'..'9' -> append(ch)
+                    in 'A'..'Z' -> append(ch.lowercaseChar())
+                    '&' -> {
+                        if (last() != ' ') append(' ')
+                        append("and ")
+                    }
+                    else -> if (last() != ' ') append(' ')
+                }
+                if (length == 1 || last() != ' ') append(' ')
+            }
+        }
+        val plain = SportsPlatform.foldAccents(plainSmall(joined))
         return " " + plain.lowercase().replace("&", " and ").replace(NOT_WORD, " ").trim().replace(SPACES, " ") + " "
     }
 
@@ -691,6 +709,7 @@ object SportsCatalog {
     /** [term] (already normalized, no padding) as whole words in [normText] (from [norm]). */
     fun hasWord(normText: String, term: String): Boolean = term.isNotBlank() && normText.contains(" $term ")
 
+    private val WHITE_SPACE_RUN = Regex("\\s+")
     private val NOT_WORD = Regex("[^a-z0-9]+")
     private val SPACES = Regex(" +")
 
@@ -802,7 +821,7 @@ object SportsCatalog {
             // drop the club letters and "Handball" ("Toulouse v Montpellier", "Flensburg-Handewitt").
             nick?.let { n ->
                 strong += n
-                val core = n.replace(HANDBALL_BITS, " ").trim().replace(Regex(" +"), " ")
+                val core = n.replace(HANDBALL_BITS, " ").trim().replace(SPACES, " ")
                 if (core.length >= 4) strong += core
                 core.split(' ').filter { it.length >= 4 && it != core }.forEach { weak += it }
             }

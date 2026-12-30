@@ -2126,9 +2126,13 @@ internal open class LiveTvPreferencesStore {
 
     // ---------- Sports ----------
 
-    fun sportsSettingsNow(): String? = _data.value.str(LiveTvKeys.sports)
+    // editSportsSettings routes explicitly scoped fields to their own profile/all-profile
+    // slots. Read the same effective view, not the legacy shared JSON underneath it.
+    fun sportsSettingsNow(): String? = sharingProject(_data.value, currentProfile).str(LiveTvKeys.sports)
 
-    val sportsSettingsJson: Flow<String?> = _data.map { it.str(LiveTvKeys.sports) }.distinctUntilChanged()
+    val sportsSettingsJson: Flow<String?> = combine(_data, _profile, SharingPolicy.state) { data, profile, _ ->
+        sharingProject(data, profile).str(LiveTvKeys.sports)
+    }.distinctUntilChanged()
 
     /**
      * Sports on/off for the profile in use (Settings → Menu & Features): its own copy when it has

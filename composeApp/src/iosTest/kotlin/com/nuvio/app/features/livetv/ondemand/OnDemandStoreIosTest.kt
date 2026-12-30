@@ -4,6 +4,8 @@ import platform.Foundation.NSUUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class OnDemandStoreIosTest {
@@ -26,6 +28,24 @@ class OnDemandStoreIosTest {
             assertEquals(emptyList(), OnDemandStore.savedCategories(otherId, VodKind.MOVIE))
             OnDemandStore.replace(playlistId, VodKind.MOVIE, emptyList(), emptySequence())
             assertFalse(OnDemandStore.hasTitles(playlistId, VodKind.MOVIE))
+        } finally {
+            OnDemandStore.replace(playlistId, VodKind.MOVIE, emptyList(), emptySequence())
+        }
+    }
+    @Test
+    fun partialImportKeepsUnlistedTitlesUntilCompleteCatalogArrives() {
+        val playlistId = "fixture-${NSUUID().UUIDString}"
+        val categories = listOf("5" to "Films", "6" to "More")
+        val first = VodItem(playlistId, VodKind.MOVIE, "old", "Fixture old", null, "5", "mp4", null, 2026, null, 1L)
+        val second = first.copy(id = "new", name = "Fixture new", categoryId = "6")
+        try {
+            OnDemandStore.replace(playlistId, VodKind.MOVIE, categories, sequenceOf(first))
+            OnDemandStore.replace(playlistId, VodKind.MOVIE, categories, sequenceOf(second), keepUnlisted = true)
+            assertNotNull(OnDemandStore.item(playlistId, VodKind.MOVIE, first.id))
+            assertNotNull(OnDemandStore.item(playlistId, VodKind.MOVIE, second.id))
+            OnDemandStore.replace(playlistId, VodKind.MOVIE, categories, sequenceOf(second))
+            assertNull(OnDemandStore.item(playlistId, VodKind.MOVIE, first.id))
+            assertNotNull(OnDemandStore.item(playlistId, VodKind.MOVIE, second.id))
         } finally {
             OnDemandStore.replace(playlistId, VodKind.MOVIE, emptyList(), emptySequence())
         }

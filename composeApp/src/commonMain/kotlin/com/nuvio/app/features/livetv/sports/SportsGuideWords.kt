@@ -18,7 +18,11 @@ internal class SportsGuideWords(words: Collection<String>) {
                     if (entry.key.length != end - start || !text.regionMatches(start, entry.key, 0, entry.key.length)) continue
                     for (word in entry.value) {
                         if (result?.contains(word) == true) continue
-                        if (SportsCatalog.hasWord(title, word) || SportsCatalog.hasWord(description, word)) {
+                        // We're already on the first token of this word/phrase. Check only
+                        // this occurrence, with the same padded whole-word boundaries as hasWord.
+                        val wordEnd = start + word.length
+                        if (start > 0 && text[start - 1] == ' ' && wordEnd < text.length &&
+                            text[wordEnd] == ' ' && text.regionMatches(start, word, 0, word.length)) {
                             (result ?: HashSet<String>().also { result = it }).add(word)
                         }
                     }

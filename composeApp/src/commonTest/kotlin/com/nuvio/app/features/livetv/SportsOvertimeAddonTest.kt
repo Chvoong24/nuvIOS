@@ -6,6 +6,9 @@ import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.livetv.sports.GameState
 import com.nuvio.app.features.livetv.sports.SportsAddonSource
 import com.nuvio.app.features.livetv.sports.SportsEvent
+import com.nuvio.app.features.livetv.sports.SportsCatalog
+import com.nuvio.app.features.livetv.sports.TeamInfo
+import com.nuvio.app.features.livetv.sports.Side
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -16,6 +19,15 @@ class SportsOvertimeAddonTest {
     private val catalog = AddonCatalog("sport", "live-events", "Live events")
     private val addon = ManagedAddon("https://example.invalid/manifest.json",
         AddonManifest("fixture", "Fixture", "", "1", resources = emptyList(), types = listOf("sport"), catalogs = listOf(catalog), transportUrl = "https://example.invalid"))
+
+    @Test fun nationalTeamAliasesMatchBothSidesWithoutMatchingUnrelatedGames() {
+        fun side(name: String, home: Boolean) = Side(TeamInfo("soccer/world", name, name, name, name, null, null, null, null), null, null, false, home)
+        val event = game.copy(away = side("USA", false), home = side("Czechia", true))
+        fun candidate(title: String) = SportsAddonSource.AddonGame(addon, "sport", "fixture", title, title, SportsCatalog.norm(title), event.startMs)
+        assertTrue(SportsAddonSource.gameScore(event, candidate("United States vs Czech Republic"), false) > 0)
+        assertTrue(SportsAddonSource.gameScore(event, candidate("USA vs Czechia"), false) > 0)
+        assertFalse(SportsAddonSource.gameScore(event, candidate("USA vs England"), false) > 0)
+    }
 
     @Test fun recentFinalAndLongScheduledEventsCanLookForLiveAddonStreams() {
         fun possible(event: SportsEvent, hours: Int) =

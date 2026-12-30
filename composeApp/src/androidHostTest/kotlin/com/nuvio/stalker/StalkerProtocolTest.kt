@@ -20,6 +20,14 @@ class StalkerProtocolTest {
             StalkerHttpResponse(200, body, finalUrl = url)
         }, { now })
 
+    @Test fun quotedPlayerNamesAreRemovedFromPlaybackCommands() {
+        val link = "https://cdn.example.test/live.ts"
+        assertEquals(link, StalkerWire.stripWrapper("'ffmpeg' $link"))
+        assertEquals(link, StalkerWire.stripWrapper("\"ffmpeg\" $link"))
+        assertEquals(link, StalkerWire.stripWrapper("ffmpeg $link"))
+        assertEquals(link, StalkerWire.stripWrapper(link))
+    }
+
     @Test fun stableConfigRefAndLocatorRoundTripWithoutSessionToken() {
         val stored = config.copy(username = "fixture-user", password = "fixture-password", deviceId = "fixture-device")
         assertEquals(stored, StalkerConfig.fromJson(stored.toJson()))

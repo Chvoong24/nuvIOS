@@ -3,10 +3,10 @@ package com.nuvio.app.features.livetv.data
 import com.nuvio.app.features.livetv.model.EpgAssignment
 import com.nuvio.app.features.livetv.model.EpgProgram
 import platform.Foundation.NSRecursiveLock
+import platform.Foundation.NSUUID
 
 private const val EPG_DB_VERSION = 4
 private const val MAX_SHOW_MS = 8L * 60 * 60 * 1000
-private const val EPG_SCAN_PAGE = 500
 private const val READ_TRIES = 3
 
 internal actual object EpgStore {
@@ -54,6 +54,7 @@ internal actual object EpgStore {
             putAuto(db, auto)
             createIndices(db)
             putFingerprint(db, fingerprint)
+            advanceSportsRevision(db)
         }
     }
 
@@ -72,12 +73,26 @@ internal actual object EpgStore {
             insertAll(db, programs.filterKeys { it in channels })
             putAuto(db, auto.filterKeys { it in channels })
             putFingerprint(db, fingerprint)
+            advanceSportsRevision(db)
         }
     }
 
     actual fun fingerprint(): String? = database.access { db ->
         ensureSchema(db)
         db.query("SELECT v FROM meta WHERE k = 'fingerprint'") { it.string(0) }.firstOrNull()
+    }
+
+    actual fun sportsRevision(): String? = database.access { db ->
+        ensureSchema(db)
+        val fp = db.query("SELECT v FROM meta WHERE k = 'fingerprint'") { it.string(0) }.firstOrNull()
+        if (fp.isNullOrBlank()) null else {
+            val revision = db.query("SELECT v FROM meta WHERE k = 'sports_revision'") { it.string(0) }.firstOrNull()
+            "$fp:${revision ?: "legacy"}"
+        }
+    }
+
+    private fun advanceSportsRevision(db: IosSqliteSession) {
+        db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('sports_revision', ?)", listOf(NSUUID().UUIDString))
     }
 
     actual fun range(
@@ -199,7 +214,8 @@ internal actual object EpgStore {
         words: Collection<String>,
         inDescription: Boolean,
         limit: Int,
-    ): List<Pair<String, EpgProgram>> = readWithRetry(emptyList()) {
+        requireComplete: Boolean,
+    ): List<Pair<String, EpgProgram>> = readWithRetry(emptyList(), requireComplete) {
         database.access { db ->
             ensureSchema(db)
             val clean = words.map(String::trim).filter { it.length >= 3 }.distinct()
@@ -250,46 +266,73 @@ internal actual object EpgStore {
         onRow: (ch: String, start: Long, stop: Long, title: String, descr: String?, cat: String?) -> Unit,
     ) = database.access { db ->
         ensureSchema(db)
-        var lastStart = fromMs - 1
-        var lastRow = 0L
-        while (true) {
-            val rows = try {
-                db.query(
-                    "SELECT rowid, ch, start, stop, title, descr, cat FROM programs " +
-                        "WHERE start >= ? AND start < ? AND stop > ? " +
-                        "AND (start > ? OR (start = ? AND rowid > ?)) ORDER BY start, rowid LIMIT $EPG_SCAN_PAGE",
-                    listOf(fromMs, toMs, minStopMs, lastStart, lastStart, lastRow),
-                ) { row ->
-                    ListingRow(
-                        rowId = row.long(0),
-                        channel = row.string(1).orEmpty(),
-                        start = row.long(2),
-                        stop = row.long(3),
-                        title = row.string(4).orEmpty(),
-                        description = row.string(5),
-                        category = row.string(6),
-                    )
-                }
-            } catch (error: IllegalStateException) {
-                if (requireComplete) throw error
-                return@access
+        // Keep one indexed cursor and a consistent WAL read snapshot. No per-page
+        // statement preparation, ListingRow allocations, or repeated range seeks.
+        var deliveringRow = false
+        try {
+            db.forEachRow(
+                "SELECT ch, start, stop, title, descr, cat FROM programs " +
+                    "WHERE start >= ? AND start < ? AND stop > ? ORDER BY start, rowid",
+                listOf(fromMs, toMs, minStopMs),
+            ) { row ->
+                val channel = row.string(0).orEmpty()
+                val start = row.long(1)
+                val stop = row.long(2)
+                val title = row.string(3).orEmpty()
+                val description = row.string(4)
+                val category = row.string(5)
+                deliveringRow = true
+                onRow(channel, start, stop, title, description, category)
+                deliveringRow = false
             }
-            rows.forEach { row ->
-                lastStart = row.start
-                lastRow = row.rowId
-                onRow(row.channel, row.start, row.stop, row.title, row.description, row.category)
-            }
-            if (rows.size < EPG_SCAN_PAGE) return@access
+        } catch (error: IllegalStateException) {
+            // A consumer failure is not a database read failure.
+            if (requireComplete || deliveringRow) throw error
         }
     }
 
     actual fun nowNext(channels: Collection<String>, nowMs: Long): Map<String, NowNext> {
         if (channels.isEmpty()) return emptyMap()
-        val window = range(nowMs, nowMs + 6 * 60 * 60 * 1000L, light = true, channels = channels)
-        return window.mapValues { (_, programs) ->
-            val now = programs.firstOrNull { nowMs >= it.startMs && nowMs < it.stopMs }
-            val next = programs.firstOrNull { it.startMs >= (now?.stopMs ?: nowMs) }
-            NowNext(now, next)
+        // Like Android, seek directly in the (ch, start) index rather than loading hours of rows.
+        // Batch keys so Kotlin/Native does not prepare two statements for every channel.
+        return readWithRetry(emptyMap()) {
+            database.access { db ->
+                ensureSchema(db)
+                val out = HashMap<String, NowNext>()
+                val sourceIdentities = HashMap<String, String>()
+                fun program(row: IosSqliteRow, offset: Int): EpgProgram? {
+                    if (row.isNull(offset)) return null
+                    return EpgProgram(
+                        startMs = row.long(offset),
+                        stopMs = row.long(offset + 1),
+                        title = row.string(offset + 2).orEmpty(),
+                        episode = row.string(offset + 3),
+                        icon = row.string(offset + 4),
+                        stalkerProgramId = row.string(offset + 5),
+                        stalkerArchiveAvailable = row.int(offset + 6) != 0,
+                        stalkerSourceIdentity = row.string(offset + 7)?.let { sourceIdentities.getOrPut(it) { it } },
+                    )
+                }
+                val columns = listOf("start", "stop", "title", "ep", "icon", "stalker_program", "stalker_archive", "stalker_source")
+                val selected = columns.joinToString(",") { "cur.$it" } + "," + columns.joinToString(",") { "nxt.$it" }
+                for (part in channels.distinct().chunked(400)) {
+                    val values = part.joinToString(",") { "(?)" }
+                    db.forEachRow(
+                        "WITH requested(ch) AS (VALUES $values) " +
+                            "SELECT r.ch,$selected FROM requested r " +
+                            "LEFT JOIN programs cur ON cur.rowid = (SELECT p.rowid FROM programs p " +
+                            "WHERE p.ch = r.ch AND p.start >= ? AND p.start <= ? AND p.stop > ? ORDER BY p.start DESC LIMIT 1) " +
+                            "LEFT JOIN programs nxt ON nxt.rowid = (SELECT p.rowid FROM programs p " +
+                            "WHERE p.ch = r.ch AND p.start >= COALESCE(cur.stop, ?) ORDER BY p.start LIMIT 1)",
+                        part + listOf(nowMs - MAX_SHOW_MS, nowMs, nowMs, nowMs),
+                    ) { row ->
+                        val current = program(row, 1)
+                        val next = program(row, 1 + columns.size)
+                        if (current != null || next != null) out[row.string(0).orEmpty()] = NowNext(current, next)
+                    }
+                }
+                out
+            }
         }
     }
 
@@ -310,12 +353,17 @@ internal actual object EpgStore {
                 db.execute("DELETE FROM programs WHERE ch = ?", listOf(channel))
                 db.execute("DELETE FROM auto WHERE ch = ?", listOf(channel))
             }
+            advanceSportsRevision(db)
         }
     }
 
     actual fun purgeOlderThan(beforeMs: Long): Int = database.access { db ->
         ensureSchema(db)
-        db.execute("DELETE FROM programs WHERE stop < ?", listOf(beforeMs))
+        db.transaction {
+            val deleted = db.execute("DELETE FROM programs WHERE stop < ?", listOf(beforeMs))
+            if (deleted > 0) advanceSportsRevision(db)
+            deleted
+        }
     }
 
     actual fun compact() = database.access { db ->
@@ -423,23 +471,13 @@ internal actual object EpgStore {
         }
     }
 
-    private fun <T> readWithRetry(empty: T, block: () -> T): T {
+    private fun <T> readWithRetry(empty: T, requireComplete: Boolean = false, block: () -> T): T {
         repeat(READ_TRIES - 1) {
             try {
                 return block()
             } catch (_: IllegalStateException) {
             }
         }
-        return runCatching(block).getOrDefault(empty)
+        return if (requireComplete) block() else runCatching(block).getOrDefault(empty)
     }
 }
-
-private data class ListingRow(
-    val rowId: Long,
-    val channel: String,
-    val start: Long,
-    val stop: Long,
-    val title: String,
-    val description: String?,
-    val category: String?,
-)

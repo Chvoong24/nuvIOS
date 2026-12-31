@@ -1,6 +1,7 @@
 package com.nuvio.app.features.livetv.sports
 
 import com.nuvio.app.core.concurrent.backgroundRefreshPause
+import com.nuvio.app.isIos
 import com.nuvio.app.isLowMemoryIosDevice
 import com.nuvio.app.features.livetv.AppSettled
 import com.nuvio.app.features.livetv.home.HomeLiveRow
@@ -23,8 +24,10 @@ import com.nuvio.app.features.livetv.model.filterOrSame
 import com.nuvio.app.features.livetv.parental.ParentalControls
 import com.nuvio.app.features.livetv.player.LiveTvPlayback
 import kotlinx.atomicfu.atomic
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +76,9 @@ import nuvio.composeapp.generated.resources.livetv_sports_afcon_qualified_finals
 import nuvio.composeapp.generated.resources.livetv_sports_afcon_qualified_hosts
 import nuvio.composeapp.generated.resources.livetv_sports_standings_group
 import org.jetbrains.compose.resources.getString
+
+// Made once: making a pattern is slow, and these were made again on every call.
+private val NOT_FILE_SAFE = Regex("[^a-zA-Z0-9]+")
 
 /**
  * Everything behind the Sports hub: today's games from ESPN (refreshed every 30 seconds while
@@ -391,8 +397,10 @@ internal object SportsRepository {
     private fun dedupeKey(ev: SportsEvent): String = ev.espnId?.let { "e:$it" } ?: ev.id
 
     private val _matches = MutableStateFlow<Map<String, List<ChannelMatch>>>(emptyMap())
-    private val visibleChannelMatches = combine(_matches, guideExclusions) { matches, excluded ->
-        excluded.visibleMatches(matches)
+    /** Channels found for a live game whose guide has had something else on for a while, by game (see [findMovedOn]). */
+    private val _movedOn = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private val visibleChannelMatches = combine(_matches, guideExclusions, _movedOn) { matches, excluded, movedOn ->
+        excluded.visibleMatches(matches).withMovedOn(movedOn)
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private val _addonLive = MutableStateFlow<Map<String, List<ChannelMatch>>>(emptyMap())
@@ -408,13 +416,13 @@ internal object SportsRepository {
         channelRanking,
     ) { channels, region, addon, ranking ->
         val m = if (ranking == null && region.isBlank()) channels else channels.mapValues { (_, list) ->
-            ChannelRegions.regionFirst(orderSportsMatches(list, ranking), region)
+            ChannelRegions.regionFirst(orderSportsMatches(list, ranking), region).doubtfulLast()
         }
         // Keep addons after your playlist channels until you customize Channel Order.
         if (addon.isEmpty()) m else HashMap(m).apply {
             for ((id, extra) in addon) if (extra.isNotEmpty()) {
                 put(id, if (ranking == null) m[id].orEmpty() + extra else
-                    ChannelRegions.regionFirst(orderSportsMatches(channels[id].orEmpty() + extra, ranking), region))
+                    ChannelRegions.regionFirst(orderSportsMatches(channels[id].orEmpty() + extra, ranking), region).doubtfulLast())
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
@@ -546,7 +554,8 @@ internal object SportsRepository {
     fun findChannelsNow(ev: SportsEvent) {
         if (ev.state == GameState.POST || !ev.hasTime) return
         if (ev.startMs > LiveTvClock.nowMs() + SportsMatcher.AHEAD_MS) return
-        if (!_matches.value[ev.id].isNullOrEmpty()) return
+        if (!_matches.value[ev.id].isNullOrEmpty() && lastMatchAt > 0L &&
+            LiveTvClock.nowMs() - lastMatchAt < SAFETY_ROUND) return
         if (findJobs[ev.id]?.isActive == true) return
         findJobs[ev.id] = scope.launch {
             var round = 0
@@ -656,6 +665,9 @@ internal object SportsRepository {
     private val watching = MutableStateFlow(false)
     /** The games saved last time have been read back (see [awaitSaved]). */
     private val cacheReady = MutableStateFlow(false)
+    // The page's own saved scores are available before the rest of the sports catalogue.
+    private val firstScoreLeagues = MutableStateFlow<Set<String>>(emptySet())
+    private val scoreCacheReady = MutableStateFlow(false)
     private val otherLeaguesWanted = MutableStateFlow(false)
     private val kick = MutableStateFlow(0)
     @Volatile private var started = false
@@ -681,7 +693,14 @@ internal object SportsRepository {
                 SportsCatalog.leagues.filter { it.espnPath != null && (isMine(it, f) || SportsCatalog.shown(it, st)) }.map { it.id }.toSet()
             }.getOrDefault(emptySet())
             val t0 = LiveTvClock.nowMs()
-            runCatching { withContext(Dispatchers.Default) { leagueData.update { it + readSavedScores(first) } } }
+            runCatching { withContext(Dispatchers.Default) {
+                loadCompactSeen()
+                val saved = readSavedScores(first)
+                leagueData.update { saved + it }
+            } }
+            firstScoreLeagues.value = first
+            // Live score polling must not wait for seasons, fixtures, or the other saved leagues.
+            scope.launch { runCatching { updateLoop() } }
             // Everything you follow, as last saved (weeks ahead and seasons of your leagues, last
             // week's results, your teams' seasons): My Sports rows like UFC's or F1's show at once.
             runCatching {
@@ -700,14 +719,35 @@ internal object SportsRepository {
             // processor and memory the first screen needed.
             awaitOtherLeaguesWanted()
             runCatching { withContext(Dispatchers.Default) { loadCache(skip = first) } }
+            scoreCacheReady.value = true
             cacheReady.value = true
+            kick.update { it + 1 }
             LiveTvLoadReport.add(
                 "Sports: saved scores read in ${LiveTvLoadReport.seconds(LiveTvClock.nowMs() - t0)} s (${leagueData.value.size} leagues; " +
                     "${first.size} of the page's own in ${LiveTvLoadReport.seconds(tFirst - t0)} s)"
             )
-            runCatching { updateLoop() }
         }
         scope.launch { runCatching { matchLoop() } }
+        scope.launch { SportsSpreads.wanted.collect { spreadLookup.want(it) } }
+        // The spreads outlive a restart, so a game's line from before its start is still there during it.
+        scope.launch {
+            runCatching { LiveTvFiles.readSmall(DIR, SPREADS_FILE)?.let { SportsSpreads.load(it, LiveTvClock.nowMs()) } }
+            val loaded = SportsSpreads.lines.value
+            SportsSpreads.lines.collectLatest { lines ->
+                if (lines === loaded) return@collectLatest
+                delay(3_000)
+                runCatching { LiveTvFiles.writeSmall(DIR, SPREADS_FILE, SportsSpreads.encode(lines)) }
+            }
+        }
+    }
+
+    private const val SPREADS_FILE = "spreads.json"
+
+    /** Games on screen without their line (only asked for with Point Spread on, see [SportsSpreads.want]). */
+    private val spreadLookup = SportsSpreadLookup(scope) { game ->
+        val league = SportsCatalog.league(game.leagueId)
+        val id = game.espnId
+        if (league == null || id == null) null else feeds.gameOdds(league, id)?.let { SportsSpreads.readOdds(it, game) }
     }
 
     /** The Sports page (or a game) is on screen: keep scores fresh. */
@@ -723,7 +763,7 @@ internal object SportsRepository {
         if (on) {
             wantAllSavedScores()
             liveRepo.ensureLoaded(updateCheckDelayMs = 20_000)
-            if (fullViewer) kick.value++
+            if (fullViewer) kick.update { it + 1 }
             // Nothing matched yet, one was put off (app away, video playing), or the last is hours old.
             if (_matches.value.isEmpty() || matchMissed || LiveTvClock.nowMs() - lastMatchAt > SAFETY_ROUND) kickMatch("Sports page opened")
         }
@@ -797,13 +837,13 @@ internal object SportsRepository {
     fun setWatching(on: Boolean) {
         if (watching.value == on) return
         watching.value = on
-        if (on) kick.value++
+        if (on) kick.update { it + 1 }
     }
 
     fun setForeground(on: Boolean) {
         foreground.value = on
         if (on) {
-            kick.value++
+            kick.update { it + 1 }
             // Something changed while the app was away: find channels for it now.
             if (matchMissed) kickMatch("app back in front")
         }
@@ -811,13 +851,13 @@ internal object SportsRepository {
 
     /** Update now (the page's refresh, a day picked). */
     fun refreshNow() {
-        forceAll = true
-        forceExtras = true
-        kick.value++
+        forceAll.value = true
+        forceExtras.value = true
+        kick.update { it + 1 }
     }
 
-    @Volatile private var forceAll = false
-    @Volatile private var forceExtras = false
+    private val forceAll = atomic(false)
+    private val forceExtras = atomic(false)
 
     // ------------------------------------------------------------------ which leagues
 
@@ -827,7 +867,7 @@ internal object SportsRepository {
      */
     fun activeLeagues(s: SportsSettings = settings.value, f: SportsFollows = follows.value): List<League> {
         val mine = followedLeagueIds(f)
-        return SportsCatalog.ordered(s).filter { SportsCatalog.shown(it, s) || it.id in mine }
+        return SportsCatalog.ordered(s).filter { SportsCatalog.isOn(it, s, mine) }
     }
 
     /** Every built-in league ESPN has data for, region and follows aside: the fetch scope. */
@@ -880,6 +920,15 @@ internal object SportsRepository {
         var lastTv = 0L
         var lastColors = 0L
         var extrasJob: Job? = null
+        var rugbyJob: Job? = null
+        var lastExtrasStarted = 0L
+        var lastRugbyCheck = 0L
+        var quietWindowStarted = 0L
+        var quietStarts = 0
+        // The loop owns the jobs and the manual-refresh queue. A slow league cannot hold
+        // up a different league's next poll. A slot is always reserved for live scores.
+        val scoreJobs = mutableMapOf<String, RunningScore>()
+        val forcedIds = mutableSetOf<String>()
         while (true) {
             // Do not lose a page-open or manual refresh during a background round.
             val lastKick = kick.value
@@ -888,208 +937,269 @@ internal object SportsRepository {
             val active = full || watching.value
             val requested = if (foreground.value) matchCenterLeagues.value.keys else emptySet()
             indexMaxAge = if (viewers.value > 0 || requested.isNotEmpty() || watching.value || SportsLive.picked.value != null) MINUTE else 5 * MINUTE
-            if (active || requested.isNotEmpty()) runCatching {
-                updateOnce(LiveTvClock.nowMs(), requested, onlyRequested = !active)
+            val now = LiveTvClock.nowMs()
+            val completed = scoreJobs.values.filter { it.job.isCompleted }
+            completed.forEach { scoreJobs.remove(it.work.league.id) }
+            val results = completed.mapNotNull { runCatching { it.job.await() }.getOrNull() }
+            if (forceAll.getAndSet(false)) {
+                // A refresh already in progress will satisfy the request; never duplicate it.
+                forcedIds += allEspnLeagues().filter {
+                    it.id !in scoreJobs && now - (leagueData.value[it.id]?.fetchedAt ?: 0L) > 15_000L
+                }.map { it.id }
             }
-            if (active) runCatching { updateRugbyLive(LiveTvClock.nowMs()) }
+            if (active || requested.isNotEmpty()) {
+                if (now - quietWindowStarted >= 30_000L) {
+                    quietWindowStarted = now
+                    quietStarts = 0
+                }
+                val due = runCatching { scoreWork(now, requested, onlyRequested = !active, forcedIds = forcedIds) }.getOrDefault(emptyList())
+                // Completion wakes the loop immediately. Preserve the original low-memory
+                // background batch limit across those wakes instead of sweeping at full speed.
+                val quietBudget = if (isLowMemoryIosDevice && viewers.value == 0) (8 - quietStarts).coerceAtLeast(0) else Int.MAX_VALUE
+                val next = sportsScoreSlots(due, scoreJobs.mapValues { it.value.work.urgent }, quietBudget)
+                for (work in next) {
+                    if (!work.urgent && !work.force && work.priority < 4) quietStarts++
+                    forcedIds.remove(work.league.id)
+                    val job = scope.async { fetchScoreLeague(work) }
+                    scoreJobs[work.league.id] = RunningScore(work, job)
+                    job.invokeOnCompletion { kick.update { it + 1 } }
+                }
+            }
+            _loading.value = scoreJobs.isNotEmpty()
+            if (results.isNotEmpty()) runCatching { reportScoreResults(results, requested, scoreJobs.isEmpty()) }
+            if (cacheReady.value && active && rugbyJob?.isActive != true && now - lastRugbyCheck >= 10_000L) {
+                lastRugbyCheck = now
+                rugbyJob = scope.launch { runCatching { updateRugbyLive(LiveTvClock.nowMs()) } }
+            }
             // Week, past and non-league requests can take minutes: the live-score round keeps its
             // own clock while they're still going.
             // The week's fixtures, listings and seasons can wait while Home is loading.
-            val deferExtras = isLowMemoryIosDevice && viewers.value == 0 && !forceExtras &&
-                (startupInProgress() || backgroundRefreshPause.active)
-            if (full && !deferExtras && extrasJob?.isActive != true) extrasJob = scope.launch {
-                val force = forceExtras.also { forceExtras = false }
-                // Your own leagues' rows (weeks ahead, the season, recent results) first: the week
-                // for every league takes a while, and rows like UFC's or F1's (nothing this week)
-                // stayed missing until it was done.
-                runCatching { updateAhead(LiveTvClock.nowMs(), force) }
-                runCatching { updatePast(LiveTvClock.nowMs()) }
-                runCatching { updateWeek(LiveTvClock.nowMs(), force) }
-                runCatching { updateTsdb(LiveTvClock.nowMs(), force) }
-                runCatching { updateSchedules(LiveTvClock.nowMs(), force) }
-                if (LiveTvClock.nowMs() - lastTv > 4 * HOUR) {
-                    lastTv = LiveTvClock.nowMs()
-                    runCatching { updateTv() }
-                }
-                if (LiveTvClock.nowMs() - lastColors > 12 * HOUR) {
-                    lastColors = LiveTvClock.nowMs()
-                    runCatching { updateTeamColors() }
-                }
-                if (LiveTvClock.nowMs() - lastFixtures > 12 * HOUR) {
-                    lastFixtures = LiveTvClock.nowMs()
-                    runCatching { updateFixtures() }
+            val deferExtras = !cacheReady.value || (isLowMemoryIosDevice && viewers.value == 0 && !forceExtras.value &&
+                (startupInProgress() || backgroundRefreshPause.active))
+            if (full && !deferExtras && extrasJob?.isActive != true &&
+                (forceExtras.value || now - lastExtrasStarted >= 30_000L)
+            ) {
+                lastExtrasStarted = now
+                extrasJob = scope.launch {
+                    val force = forceExtras.getAndSet(false)
+                    // Your own leagues' rows (weeks ahead, the season, recent results) first: the week
+                    // for every league takes a while, and rows like UFC's or F1's (nothing this week)
+                    // stayed missing until it was done.
+                    runCatching { updateAhead(LiveTvClock.nowMs(), force) }
+                    runCatching { updatePast(LiveTvClock.nowMs()) }
+                    runCatching { updateWeek(LiveTvClock.nowMs(), force) }
+                    runCatching { updateTsdb(LiveTvClock.nowMs(), force) }
+                    runCatching { updateSchedules(LiveTvClock.nowMs(), force) }
+                    if (LiveTvClock.nowMs() - lastTv > 4 * HOUR) {
+                        lastTv = LiveTvClock.nowMs()
+                        runCatching { updateTv() }
+                    }
+                    if (LiveTvClock.nowMs() - lastColors > 12 * HOUR) {
+                        lastColors = LiveTvClock.nowMs()
+                        runCatching { updateTeamColors() }
+                    }
+                    if (LiveTvClock.nowMs() - lastFixtures > 12 * HOUR) {
+                        lastFixtures = LiveTvClock.nowMs()
+                        runCatching { updateFixtures() }
+                    }
                 }
             }
-            val wait = if (viewers.value > 0 || requested.isNotEmpty()) 10_000L else 30_000L
+            val wait = if (viewers.value > 0 || requested.isNotEmpty()) 5_000L else 30_000L
             withTimeoutOrNull(wait) { kick.first { it != lastKick } }
         }
     }
 
-    /** The last "leagues failed" line written to the report (the same one isn't written again). */
-    private var lastFailLine: String? = null
-    /** Only the first score round (and slow ones) go in the report: a round runs every 30 seconds. */
+    private data class RunningScore(val work: SportsScoreWork, val job: Deferred<ScoreFetchResult>)
+    private data class ScoreFetchResult(val league: League, val kind: Int, val elapsed: Long, val error: String? = null)
     private var firstScoresReported = false
+    private val firstLiveScorePublished = atomic(false)
+    private var lastScoreReportAt = 0L
+    private val scoreReportCounts = IntArray(4)
+    private val scoreReportFailures = LinkedHashMap<String, String>()
+    private var scoreReportLongest = 0L
 
-    private suspend fun updateOnce(now: Long, requested: Set<String>, onlyRequested: Boolean) {
-        val s = settings.value
-        val f = follows.value
-        val viewing = viewers.value > 0
-        val force = forceAll.also { forceAll = false }
-        val data = leagueData.value
+    private fun playingScoreLeagues(s: SportsSettings): Pair<Set<String>, Set<String>> {
         val playingKey = LiveTvPlayback.currentKey
         val scoreIds = SportsLive.pins.value.visible(prefs.activeProfile.value, s)
-        val pinnedLeagues = if (scoreIds.isEmpty()) emptySet() else events.value
+        val pinned = if (scoreIds.isEmpty()) emptySet() else events.value
             .filter { it.id in scoreIds && it.state == GameState.LIVE }.map { it.leagueId }.toSet()
-        val playingLeagues = pinnedLeagues + if (playingKey == null) emptySet() else visibleChannelMatches.value
+        val playing = pinned + if (playingKey == null) emptySet() else visibleChannelMatches.value
             .filter { (_, list) -> list.any { it.channel.key == playingKey && it.sure } }
             .keys.mapNotNull { id -> events.value.firstOrNull { it.id == id && it.state == GameState.LIVE }?.leagueId }.toSet()
-        // A league counts as "fast" when it needs to be right up to date: one you follow, one
-        // whose game is on screen, or one on the hub's default view while you're looking at it.
-        // Every other league is kept warm through the shared cache in nuvio-data instead.
-        fun fastLeague(l: League) = isMine(l, f) || l.id in playingLeagues || SportsCatalog.shown(l, s)
-        val due = allEspnLeagues().filter { l ->
-            if (onlyRequested && l.id !in requested) return@filter false
+        return pinned to playing
+    }
+
+    private fun scoreWork(now: Long, requested: Set<String>, onlyRequested: Boolean, forcedIds: Set<String>): List<SportsScoreWork> {
+        val s = settings.value
+        val f = follows.value
+        val viewing = foreground.value && viewers.value > 0
+        val data = leagueData.value
+        val (pinnedLeagues, playingLeagues) = playingScoreLeagues(s)
+        val followed = followedLeagueIds(f)
+        val alerts = alertLeagueIds(f)
+        val priorityIds = requested + playingLeagues + followed + alerts
+        val ranked = allEspnLeagues().mapNotNull { l ->
+            if (onlyRequested && l.id !in requested) return@mapNotNull null
+            if (!scoreCacheReady.value && l.id !in firstScoreLeagues.value && l.id !in priorityIds)
+                return@mapNotNull null
             val d = data[l.id]
-            if (!force && d != null && now < d.retryAfter) return@filter false
+            val force = l.id in forcedIds
+            if (!force && d != null && now < d.retryAfter) return@mapNotNull null
             val age = now - (d?.fetchedAt ?: 0L)
-            val live = d?.events?.any { it.state == GameState.LIVE || (it.state == GameState.PRE && it.startMs in (now - 15 * MINUTE)..(now + 10 * MINUTE)) } == true
-            // A game within a few hours of now: kept as fresh as the hub's own leagues while you're looking.
-            val nearNow = d?.events?.any { it.startMs in (now - 6 * HOUR)..(now + 6 * HOUR) } == true
-            val mine = isMine(l, f)
-            when {
-                l.id in requested -> age > 20_000
-                force -> age > 15_000
-                viewing && (live || nearNow) -> age > (if (live) 30_000 else 5 * MINUTE)
-                viewing && fastLeague(l) -> age > (if (live) 30_000 else 5 * MINUTE)
-                l.id in pinnedLeagues || (l.id in playingLeagues && s.scoreOnInfoBar) -> age > 60_000
-                mine && live -> age > (if (s.scoringAlerts || l.id in alertLeagueIds(f)) 45_000 else 90_000)
-                mine -> age > 30 * MINUTE
-                d == null -> age > 6 * HOUR
-                else -> age > 45 * MINUTE
+            val evs = d?.events.orEmpty()
+            val live = evs.any { it.state == GameState.LIVE || (it.state == GameState.PRE && it.startMs in (now - 15 * MINUTE)..(now + 10 * MINUTE)) }
+            val nearNow = evs.any { it.startMs in (now - 6 * HOUR)..(now + 6 * HOUR) }
+            val mine = l.id in followed || l.id in alerts
+            val shown = SportsCatalog.shown(l, s)
+            val playing = l.id in pinnedLeagues || (l.id in playingLeagues && s.scoresOnChannels)
+            val urgent = l.id in requested || playing || (live && (viewing || mine))
+            val interval = when {
+                l.id in requested -> 20_000L
+                force -> 15_000L
+                viewing && (live || nearNow || mine || shown || l.id in playingLeagues) -> if (live) 30_000L else 5 * MINUTE
+                playing -> 60_000L
+                mine && live -> if (s.scoringAlerts || l.id in alerts) 45_000L else 90_000L
+                mine -> 30 * MINUTE
+                d == null -> 6 * HOUR
+                else -> 45 * MINUTE
             }
-        }.sortedWith(compareByDescending<League> { l ->
-            // Fetched in this order: the game on screen and yours first, then live ones, then ones about to start.
-            val evs = data[l.id]?.events.orEmpty()
-            when {
+            if (age <= interval) return@mapNotNull null
+            val priority = when {
                 l.id in requested -> 5
-                l.id in playingLeagues || isMine(l, f) -> 4
-                evs.any { it.state == GameState.LIVE } -> 3
+                l.id in playingLeagues || mine -> 4
+                live -> 3
                 evs.any { it.startMs in (now - HOUR)..(now + HOUR) } -> 2
-                SportsCatalog.shown(l, s) -> 1
+                shown -> 1
                 else -> 0
             }
-        }).refreshBatch(force, requested + playingLeagues + followedLeagueIds(f) + alertLeagueIds(f))
-        if (due.isEmpty()) return
-        _loading.value = true
+            SportsScoreWork(l, urgent, force, priority, d?.fetchedAt ?: 0L)
+        }.sortedWith(compareByDescending<SportsScoreWork> { it.priority }.thenBy { it.lastFetchedAt })
+        // Keep the previous low-memory startup limits for quiet work; urgent live work is
+        // never held behind those limits (including a newly opened match centre).
+        val quiet = ranked.filterNot { it.urgent }.map { it.league }.refreshBatch(forcedIds.isNotEmpty(), priorityIds)
+            .mapTo(HashSet()) { it.id }
+        return ranked.filter { it.urgent || it.league.id in quiet }
+    }
+
+    private suspend fun fetchScoreLeague(work: SportsScoreWork): ScoreFetchResult {
+        val l = work.league
+        val now = LiveTvClock.nowMs()
+        val s = settings.value
+        val f = follows.value
+        val viewing = foreground.value && viewers.value > 0
+        val days = espnDays(now)
+        val known = leagueData.value[l.id]
+        val nearNow = known?.events?.any { it.startMs in (now - 6 * HOUR)..(now + 6 * HOUR) } == true
+        val priority = work.urgent || isMine(l, f)
+        val shown = SportsCatalog.shown(l, s)
+        val useDirect = priority || (viewing && (shown || nearNow))
+        val quietCompact = sportsMayReuseQuietCompact(
+            work.force, viewing, shown, known != null && known.error == null,
+            nearNow || known?.events?.any { it.state == GameState.LIVE } == true, priority,
+        )
+        fun result(kind: Int, error: String? = null) = ScoreFetchResult(l, kind, LiveTvClock.nowMs() - now, error)
         try {
-            val days = espnDays(now)
-            val gate = Semaphore(4)
-            val failed = ArrayList<String>()
-            val reasons = LinkedHashSet<String>()
-            val failLock = Mutex()
-            val roundT0 = LiveTvClock.nowMs()
-            // For the Start-Up Report: unchanged ready-made files, ready-made files read, direct reads.
-            val counts = IntArray(3)
-            suspend fun count(i: Int) { failLock.lock(); try { counts[i]++ } finally { failLock.unlock() } }
-            coroutineScopeFetch(due) { l ->
-                gate.withPermit {
-                    val known = data[l.id]
-                    val nearNow = known?.events?.any { it.startMs in (now - 6 * HOUR)..(now + 6 * HOUR) } == true
-                    val priority = l.id in requested || isMine(l, f) || l.id in playingLeagues
-                    val shown = SportsCatalog.shown(l, s)
-                    val useDirect = priority || (viewing && (shown || nearNow))
-                    // Quiet, already-loaded leagues may reuse a fresh compact snapshot rather than
-                    // three serial scoreboard requests. Keep live, followed and manual refreshes direct.
-                    val quietCompact = sportsMayReuseQuietCompact(
-                        force, viewing, shown, known != null && known.error == null,
-                        nearNow || known?.events?.any { it.state == GameState.LIVE } == true, priority,
-                    )
-                    // Leagues nobody is looking at: nuvio-data's ready-made file when it's fresh
-                    // (already read, and only downloaded when it changed); otherwise as before.
-                    // ESPN turning this phone away (e.g. behind some VPNs): the shared copy for every league.
-                    val espnRefused = feeds.espnRefused(now)
-                    val compact = if (useDirect && !espnRefused && !quietCompact) null else runCatching {
-                        fromCompact(l, "d", days, now, leagueData.value[l.id] != null) { i ->
-                            // All three days need to be fresh for quiet visible leagues (midnight
-                            // can turn tomorrow/yesterday's fixture into a live game).
-                            if (quietCompact && !espnRefused) 5 * MINUTE
-                            else if (i == 1) 20 * MINUTE else 90 * MINUTE
-                        }
-                    }.getOrNull()
-                    if (compact != null) {
-                        val at = LiveTvClock.nowMs()
-                        val games = compact.games
-                        if (games == null) {
-                            // Same file as last time: nothing to read or save.
-                            leagueData.update { m -> m + (l.id to LeagueData(m[l.id]?.events.orEmpty(), at, null)) }
-                            count(0)
-                            return@withPermit
-                        }
-                        val before = leagueData.value[l.id]?.events
-                        leagueData.update { it + (l.id to LeagueData(games, at, null)) }
-                        runCatching { LiveTvFiles.writeSmall(DIR, "sb_${safe(l.id)}.json", "$at\n" + GAMES_MARK + SportsEventCodec.encode(games)) }
-                        compact.hash?.let { compactSeen["d|" + l.id] = it }
-                        compactDirty = true
-                        if (before != null && scoreDelayMs.value <= 0) noticeScoring(l, before, games)
-                        count(1)
-                        return@withPermit
-                    }
-                    val r = runCatching {
-                        if (!useDirect || espnRefused) fetchViaSharedCache(l, days, now)
-                        else try {
-                            fetchScoreboard(l, days)
-                        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // ESPN wouldn't answer: the shared copy instead of nothing.
-                            fetchViaSharedCache(l, days, now, espnProblem = describe(e))
-                        }
-                    }
-                    if (r.isSuccess) count(2)
-                    r.onSuccess { raws ->
-                        if (compactSeen.remove("d|" + l.id) != null) compactDirty = true
-                        val parsed = raws.flatMap { raw -> runCatching { SportsFeeds.parseScoreboard(l, raw) }.getOrElse { emptyList() } }
-                            .distinctBy { it.id }
-                        val before = leagueData.value[l.id]?.events
-                        leagueData.update { it + (l.id to LeagueData(parsed, LiveTvClock.nowMs(), null)) }
-                        runCatching { LiveTvFiles.writeSmall(DIR, "sb_${safe(l.id)}.json", "${LiveTvClock.nowMs()}\n" + raws.joinToString(RAW_SEP)) }
-                        // With Score Delay on, alerts come from the delayed scores instead (see watchDelayedScores).
-                        if (before != null && scoreDelayMs.value <= 0) noticeScoring(l, before, parsed)
-                    }.onFailure { e ->
-                        if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                        val at = LiveTvClock.nowMs()
-                        val reason = describe(e)
-                        failLock.lock()
-                        try { failed += l.name; reasons += reason } finally { failLock.unlock() }
-                        leagueData.update { m ->
-                            val old = m[l.id]
-                            m + (l.id to LeagueData(old?.events.orEmpty(), old?.fetchedAt ?: (at - 4 * MINUTE), reason, at + sportsScoreRetryDelayMs(reason)))
-                        }
-                    }
+            val espnRefused = feeds.espnRefused(now)
+            val compact = if (useDirect && !espnRefused && !quietCompact) null else runCatching {
+                fromCompact(l, "d", days, now, known != null) { i ->
+                    if (quietCompact && !espnRefused) 5 * MINUTE
+                    else if (i == 1) 20 * MINUTE else 90 * MINUTE
+                }
+            }.getOrNull()
+            currentCoroutineContext().ensureActive()
+            if (compact != null) {
+                val at = LiveTvClock.nowMs()
+                val games = compact.games
+                if (games == null) {
+                    leagueData.update { m -> m + (l.id to LeagueData(m[l.id]?.events.orEmpty(), at, null)) }
+                    return result(0)
+                }
+                leagueData.update { it + (l.id to LeagueData(games, at, null)) }
+                saveGames("sb_${safe(l.id)}.json", at, games)
+                compact.hash?.let { compactSeen["d|" + l.id] = it }
+                compactDirty = true
+                if (known != null && scoreDelayMs.value <= 0) noticeScoring(l, known.events, games)
+                return result(1)
+            }
+            // A live league should show today's answer without waiting for yesterday or tomorrow.
+            // Missing or unreadable periods retain their saved games (upstream partial-feed fix).
+            val original = known?.events.orEmpty()
+            fun publish(replies: List<ScoreDayReply>, finished: Boolean) {
+                val parsed = mergeScoreDays(replies, days, original, SportsDates::dayKey)
+                val before = leagueData.value[l.id]
+                val at = LiveTvClock.nowMs()
+                leagueData.update { it + (l.id to LeagueData(parsed, if (finished) at else before?.fetchedAt ?: 0L, null)) }
+                if (work.urgent && replies.any { reply -> reply.games.any { it.state == GameState.LIVE } } && firstLiveScorePublished.compareAndSet(false, true)) {
+                    LiveTvLoadReport.add("Sports: first live score response for ${l.name} in ${LiveTvLoadReport.seconds(at - now)} s (score delay ${scoreDelayMs.value / 1000} s)")
+                }
+                if (before != null && scoreDelayMs.value <= 0) noticeScoring(l, before.events, parsed)
+                if (finished) {
+                    if (compactSeen.remove("d|" + l.id) != null) compactDirty = true
+                    if (replies.all { it.day != null } && days.all { day -> replies.any { it.day == day } }) {
+                        runCatching { LiveTvFiles.writeSmall(DIR, "sb_${safe(l.id)}.json", "$at\n" + replies.joinToString(RAW_SEP) { it.raw }) }
+                    } else saveGames("sb_${safe(l.id)}.json", at, parsed)
                 }
             }
-            val why = reasons.take(2).joinToString(", ")
-            if (failed.isNotEmpty()) {
-                val line = "Sports scores: ${failed.size} of ${due.size} leagues failed (${failed.take(4).joinToString()}${if (failed.size > 4) "…" else ""}): $why"
-                if (line != lastFailLine) { lastFailLine = line; LiveTvLoadReport.add(line) }
-            } else lastFailLine = null
-            val took = LiveTvClock.nowMs() - roundT0
-            if (!firstScoresReported || took > 5_000) {
-                firstScoresReported = true
-                LiveTvLoadReport.add("Sports scores: ${due.size} leagues checked in ${LiveTvLoadReport.seconds(took)} s (${counts[0]} unchanged, ${counts[1] + counts[2]} read, ${counts[1]} of them ready-made, ${failed.size} failed)")
+            val replies = if (!useDirect || espnRefused) fetchViaSharedCache(l, days, now)
+            else try {
+                fetchScoreboard(l, prioritiseScoreDays(days, original, now, SportsDates::dayKey)) { partial ->
+                    if (work.urgent) publish(partial, finished = false)
+                }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fetchViaSharedCache(l, days, now, espnProblem = describe(e))
             }
-            val relevantIds = activeLeagues(s, f).mapTo(HashSet()) { it.id } + requested + playingLeagues
-            val finishedAt = LiveTvClock.nowMs()
-            val hasRecentSuccessfulScores = leagueData.value.any { (id, score) ->
-                id in relevantIds && score.error == null && finishedAt - score.fetchedAt <= 45 * MINUTE
+            currentCoroutineContext().ensureActive()
+            publish(replies, finished = true)
+            return result(2)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val at = LiveTvClock.nowMs()
+            val reason = describe(e)
+            leagueData.update { m ->
+                val old = m[l.id]
+                m + (l.id to LeagueData(old?.events.orEmpty(), old?.fetchedAt ?: (at - 4 * MINUTE), reason, at + sportsScoreRetryDelayMs(reason)))
             }
-            _problem.value = if (sportsScoresUnavailable(due.size, failed.size, hasRecentSuccessfulScores))
-                getString(Res.string.iptv_sports_scores_unreachable, why) else null
-            _updatedAt.value = LiveTvClock.nowMs()
+            return result(3, reason)
+        }
+    }
+
+    /** Summarise completed jobs instead of logging once per league or waiting for the whole catalogue. */
+    private suspend fun reportScoreResults(results: List<ScoreFetchResult>, requested: Set<String>, idle: Boolean) {
+        val now = LiveTvClock.nowMs()
+        for (result in results) {
+            scoreReportCounts[result.kind]++
+            scoreReportLongest = maxOf(scoreReportLongest, result.elapsed)
+            if (result.error != null) scoreReportFailures[result.league.name] = result.error
+        }
+        val s = settings.value
+        val relevantIds = activeLeagues(s, follows.value).mapTo(HashSet()) { it.id } + requested + playingScoreLeagues(s).second
+        val hasRecentSuccess = leagueData.value.any { (id, score) ->
+            id in relevantIds && score.error == null && now - score.fetchedAt <= 45 * MINUTE
+        }
+        if (hasRecentSuccess || results.any { it.error == null }) _problem.value = null
+        else if (idle && sportsScoresUnavailable(results.size, results.count { it.error != null }, hasRecentSuccess)) {
+            _problem.value = getString(Res.string.iptv_sports_scores_unreachable, results.mapNotNull { it.error }.distinct().take(2).joinToString(", "))
+        }
+        if (results.any { it.error == null }) _updatedAt.value = now
+        if (!firstScoresReported || now - lastScoreReportAt >= MINUTE || idle) {
+            val total = scoreReportCounts.sum()
+            val failed = scoreReportCounts[3]
+            if (!firstScoresReported || scoreReportLongest > 5_000L || failed > 0) {
+                val why = scoreReportFailures.values.distinct().take(2).joinToString(", ")
+                val names = scoreReportFailures.keys.take(4).joinToString()
+                LiveTvLoadReport.add("Sports scores: $total leagues checked (longest ${LiveTvLoadReport.seconds(scoreReportLongest)} s; " +
+                    "${scoreReportCounts[0]} unchanged, ${scoreReportCounts[1]} ready-made, ${scoreReportCounts[2]} other reads, $failed failed)" +
+                    if (failed > 0) ": $names: $why" else "")
+            }
+            firstScoresReported = true
+            lastScoreReportAt = now
+            scoreReportCounts.fill(0)
+            scoreReportFailures.clear()
+            scoreReportLongest = 0
             saveCompactSeen()
-            rebuildLiveScores()
-        } finally {
-            _loading.value = false
         }
     }
 
@@ -1255,7 +1365,7 @@ internal object SportsRepository {
         val now = LiveTvClock.nowMs()
         if (now - pastWanted > 60_000L) {
             pastWanted = now
-            kick.value++
+            kick.update { it + 1 }
         }
     }
 
@@ -1423,31 +1533,60 @@ internal object SportsRepository {
         return true
     }
 
-    /** A league's games for the three days around today: a day at a time; failing that, whatever day the feed picks. */
-    private suspend fun fetchScoreboard(l: League, days: List<String>): List<String> {
-        var firstError: Throwable? = null
-        val singles = days.mapNotNull { d ->
-            runCatching { feeds.scoreboardDayRaw(l, d) }.onFailure { if (firstError == null) firstError = it }.getOrNull()
-        }
-        if (singles.isNotEmpty()) return singles
-        runCatching { feeds.scoreboardDefaultRaw(l) }.getOrNull()?.let { return listOf(it) }
-        throw firstError ?: FeedError(getString(Res.string.iptv_sports_no_answer))
+    private fun readScoreDay(l: League, day: String?, raw: String): ScoreDayReply {
+        // A malformed/error response is not an empty scoreboard.
+        check(JSONObject(raw).optJSONArray("events") != null) { "Missing scoreboard events" }
+        return ScoreDayReply(day, raw, SportsFeeds.parseScoreboard(l, raw))
     }
 
-    /** [l]'s scoreboard for [days] from the shared cache nuvio-data keeps; ESPN itself only for a day the cache hasn't reached. */
-    private suspend fun fetchViaSharedCache(l: League, days: List<String>, now: Long, espnProblem: String? = null): List<String> {
+    /** Fetch each date independently, publishing live results as they arrive. */
+    private suspend fun fetchScoreboard(
+        l: League, days: List<String>, onPartial: (List<ScoreDayReply>) -> Unit,
+    ): List<ScoreDayReply> {
+        var firstError: Throwable? = null
+        val replies = ArrayList<ScoreDayReply>()
+        for (day in days) {
+            val reply = try {
+                readScoreDay(l, day, feeds.scoreboardDayRaw(l, day))
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+                continue
+            }
+            currentCoroutineContext().ensureActive()
+            replies += reply
+            onPartial(replies)
+        }
+        if (replies.isNotEmpty()) return replies
+        try {
+            return listOf(readScoreDay(l, null, feeds.scoreboardDefaultRaw(l)))
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw firstError ?: e
+        }
+    }
+
+    /** Use the shared copy for available dates and preserve cached games when a date fails. */
+    private suspend fun fetchViaSharedCache(l: League, days: List<String>, now: Long, espnProblem: String? = null): List<ScoreDayReply> {
         val read = feeds.espnShared(l.id)
         val shared = read.raw
         val got = feeds.espnSharedDays(shared, days, 90 * MINUTE, now) { i -> if (i == 1) 20 * MINUTE else 90 * MINUTE }
-        val byDay = days.map { d -> d to got[d] }
-        val have = byDay.mapNotNull { it.second }
-        val missing = byDay.filter { it.second == null }.map { it.first }
+        val have = days.mapNotNull { day -> got[day]?.let { raw -> runCatching { readScoreDay(l, day, raw) }.getOrNull() } }
+        val missing = days.filterNot { day -> have.any { it.day == day } }
         if (missing.isEmpty()) return have
         val longStale = now - (leagueData.value[l.id]?.fetchedAt ?: 0L) > 90 * MINUTE
-        // ESPN asked only when it hasn't just turned this phone away (or was asked a moment ago).
         var espnWhy = espnProblem
-        val direct = if (espnProblem == null && !feeds.espnRefused(now) && (longStale || have.isEmpty())) missing.mapNotNull { d ->
-            runCatching { feeds.scoreboardDayRaw(l, d) }.onFailure { if (espnWhy == null) espnWhy = describe(it) }.getOrNull()
+        val direct = if (espnProblem == null && !feeds.espnRefused(now) && (longStale || have.isEmpty())) missing.mapNotNull { day ->
+            try {
+                readScoreDay(l, day, feeds.scoreboardDayRaw(l, day))
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (espnWhy == null) espnWhy = describe(e)
+                null
+            }
         } else emptyList()
         val all = have + direct
         if (all.isEmpty()) {
@@ -1665,12 +1804,15 @@ internal object SportsRepository {
     /** Everything else saved last time ([skip]: leagues whose scores were already read). */
     private fun loadCache(skip: Set<String> = emptySet()) {
         val now = LiveTvClock.nowMs()
-        loadCompactSeen()
         val m = HashMap<String, LeagueData>()
         for (l in SportsCatalog.leagues) {
             if (l.espnPath == null || l.id in skip) continue
             readSavedLeague(l, now)?.let { m[l.id] = it }
         }
+        // A live refresh may already have published; saved copies must never overwrite it.
+        leagueData.update { m + it }
+        scoreCacheReady.value = true
+        kick.update { it + 1 }
         runCatching { LiveTvFiles.readSmall(DIR, "tsdb_index.json")?.let { applyTsdbIndex(it) } }
         val fx = HashMap<String, LeagueData>()
         for (l in SportsCatalog.leagues) {
@@ -1681,8 +1823,6 @@ internal object SportsRepository {
         runCatching {
             LiveTvFiles.readSmall(DIR, "fx_wrestling.json")?.let { text -> SportsFeeds.parseWrestling(text).forEach { (id, list) -> fx[id] = LeagueData(list, 0L, null) } }
         }
-        // Added to the page's own leagues, read first (see start).
-        leagueData.update { it + m }
         fixtureData.value = fx
         // (Your own leagues' weeks and your teams' seasons were read first, see start.)
         val wk = HashMap<String, LeagueData>()
@@ -1779,12 +1919,43 @@ internal object SportsRepository {
             val saved = LiveTvFiles.readSmall(DIR, "matches.json")
             if (saved != null) {
                 val all = liveRepo.allDisplayChannels.first { it.isNotEmpty() }
-                runCatching { restoreMatches(saved, all) }
+                val profile = prefs.activeProfileGeneration
+                val live = prefs.currentSettings()
+                val user = prefs.currentUserState()
+                val rules = prefs.sportsSettingsNow()
+                val resolved = SportsPickedChannels.resolve(SportsSettings.fromJson(rules), all)
+                val eligible = matchingChannels(all, live, user, resolved)
+                runCatching { restoreMatches(saved, eligible, resolved.blocked, profile) }
+                if (isIos) runCatching {
+                    val cache = SportsGuideReadCache.open(eligible) ?: return@runCatching
+                    val words = SportsFollows.fromJson(prefs.sportsMineJson.first()).words
+                    val leagues = SportsCatalog.all.filter { it.guideOnly }
+                    val days = LinkedHashMap<Long, List<SportsMatcher.GuideCandidate>>()
+                    // Cards from the guide have their own persisted input, not a score-dependent
+                    // match snapshot. Restore today's sports as soon as saved channels are read.
+                    for (offset in listOf(0, -1, 1)) {
+                        val start = dayStart(offset)
+                        val key = cache.candidateKey(start, dayStart(offset + 1), live.epgOffsetMinutes * MINUTE, leagues, words)
+                        cache.readCandidates(key)?.let { days[start] = it }
+                    }
+                    if (days.isNotEmpty() && cache.current() && profile == prefs.activeProfileGeneration &&
+                        live == prefs.currentSettings() && user == prefs.currentUserState() &&
+                        rules == prefs.sportsSettingsNow() &&
+                        words == SportsFollows.fromJson(prefs.sportsMineJson.first()).words) {
+                        synchronized(publishLock) {
+                            if (guideCandidates.value.isEmpty() && !fullMatchesPublished) {
+                                guideCandidates.value = days
+                                LiveTvLoadReport.add("Sports: restored ${days.values.sumOf { it.size }} guide listings for ${days.size} days")
+                            }
+                        }
+                    }
+                }
             }
             val pendingWrite = synchronized(publishLock) {
                 initialMatchesRead = true
                 recentSearches.isNotEmpty() || fullMatchesPublished
             }
+            initialMatchesReady.value = true
             if (pendingWrite) runCatching { saveMatches() }
         }
         // Not before the saved games are read: a search with no games found nothing, then ran again.
@@ -1843,6 +2014,9 @@ internal object SportsRepository {
                 if (!foreground.value && viewers.value == 0) { matchMissed = true; return@collect }
                 awaitNotWatching()
             }
+            val canReuse = lastFullKey == null && !picked
+            if (canReuse && isIos && !initialMatchesReady.value)
+                withTimeoutOrNull(2_000) { initialMatchesReady.first { it } }
             lastFullKey = key
             lastFullKick = kick
             lastFullAt = LiveTvClock.nowMs()
@@ -1852,11 +2026,13 @@ internal object SportsRepository {
             val why = kickReason ?: "games, channels or settings changed"
             kickReason = null
             val t0 = LiveTvClock.nowMs()
-            runCatching { runMatch() }.onFailure { LiveTvLoadReport.add("Sports matching failed (${it.message?.take(120) ?: it::class.simpleName})") }
+            val snapshot = runCatching { runMatch(allowReuse = canReuse) }.onFailure {
+                LiveTvLoadReport.add("Sports matching failed (${it.message?.take(120) ?: it::class.simpleName})")
+            }.getOrNull()
             val took = LiveTvClock.nowMs() - t0
             if (took > 2_000) LiveTvLoadReport.add("Sports matching took ${LiveTvLoadReport.seconds(took)} s (page open: ${viewers.value > 0}; for: $why)")
             lastMatchAt = LiveTvClock.nowMs()
-            runCatching { saveMatches() }
+            runCatching { saveMatches(snapshot) }
         }
     }
 
@@ -1881,8 +2057,31 @@ internal object SportsRepository {
         LiveTvLoadReport.add("Sports matching waited ${(LiveTvClock.nowMs() - t0) / 1000} s while video was playing")
     }
 
+    /**
+     * A channel found for a game that's still on, whose own listing is over and whose guide now has something else
+     * entirely ("WTGL Golf" after the basketball): it goes after the game's other channels.
+     */
+    private fun findMovedOn(evs: Map<String, SportsEvent>, now: Long, guideNow: Long) {
+        val over = HashMap<String, List<ChannelMatch>>()
+        for ((id, list) in _matches.value) {
+            if (evs[id]?.state != GameState.LIVE) continue
+            val ended = list.filter { m -> m.score < 150 && m.program?.let { it.stopMs + OVERRUN_GRACE_MS <= now } == true }
+            if (ended.isNotEmpty()) over[id] = ended
+        }
+        val onNow = if (over.isEmpty()) emptyMap() else
+            runCatching { EpgStore.nowNext(over.values.flatten().map { it.channel.key }.distinct(), guideNow) }.getOrDefault(emptyMap())
+        _movedOn.value = over.mapValues { (id, list) ->
+            list.filter { m -> onNow[m.channel.key]?.now?.let { !SportsMatcher.couldBeGame(evs.getValue(id), it) } == true }
+                .mapTo(HashSet()) { it.channel.key }
+        }.filterValues { it.isNotEmpty() }
+    }
+
     private val saveMatchLock = SynchronizedObject()
-    private fun saveMatches() = synchronized(saveMatchLock) {
+    private const val MATCH_STATE_FILE = "match_state_v1.json"
+    private const val MATCH_STATE_MAX_BYTES = 4 * 1024 * 1024
+    @Volatile private var restoredSnapshot: SportsMatchSnapshot? = null
+
+    private fun saveMatches(snapshot: SportsMatchSnapshot? = null) = synchronized(saveMatchLock) {
         if (!initialMatchesRead) return@synchronized
         val arr = JSONArray()
         for ((id, list) in _matches.value) {
@@ -1891,15 +2090,43 @@ internal object SportsRepository {
             list.forEach { m ->
                 items.put(JSONObject().put("k", m.channel.key).put("s", m.score).put("h", m.how.englishText()).put("hr", m.how.encode())
                     .put("q", m.quality ?: JSONObject.NULL).put("c", m.catchup)
-                    .also { row -> m.guideEvidenceTitle?.let { row.put("guideTitle", it) } })
+                    .also { row ->
+                        m.guideEvidenceTitle?.let { row.put("guideTitle", it) }
+                        if (isIos && snapshot != null) m.program?.let {
+                            // Only the evidence/timing is needed on a cached channel match.
+                            row.put("program", Json.encodeToString(EpgProgram.serializer(),
+                                it.copy(description = it.description?.take(512), people = emptyList())))
+                        }
+                    })
             }
             arr.put(o.put("m", items))
         }
-        LiveTvFiles.writeSmall(DIR, "matches.json", arr.toString())
+        val text = arr.toString()
+        LiveTvFiles.writeSmall(DIR, "matches.json", text)
+        // Metadata and matches are linked by a digest: an interrupted write or later manual
+        // search cannot accidentally validate a different set of matches.
+        val encoded = snapshot?.copy(matchesDigest = SportsMatchDigest().add(text).value())?.let {
+            Json.encodeToString(SportsMatchSnapshot.serializer(), it)
+        }
+        if (encoded != null && encoded.encodeToByteArray().size <= MATCH_STATE_MAX_BYTES) {
+            LiveTvFiles.writeSmall(DIR, MATCH_STATE_FILE, encoded)
+        } else if (LiveTvFiles.exists(DIR, MATCH_STATE_FILE)) {
+            LiveTvFiles.delete(DIR, MATCH_STATE_FILE)
+        }
     }
 
-    private fun restoreMatches(text: String, all: List<LiveChannel>) {
+    private fun restoreMatches(text: String, all: List<LiveChannel>, blocked: Set<String>, profileGeneration: Long) {
         val arr = JSONArray(text)
+        val candidate = if (isIos) runCatching {
+            if (LiveTvFiles.size(DIR, MATCH_STATE_FILE) !in 1L..MATCH_STATE_MAX_BYTES.toLong() ||
+                LiveTvClock.nowMs() - LiveTvFiles.lastModified(DIR, MATCH_STATE_FILE) !in 0..SPORTS_MATCH_CACHE_MS) null
+            else LiveTvFiles.readSmall(DIR, MATCH_STATE_FILE)?.let { raw ->
+                Json.decodeFromString(SportsMatchSnapshot.serializer(), raw)
+            }?.takeIf {
+                it.matchesDigest == SportsMatchDigest().add(text).value() &&
+                    LiveTvClock.nowMs() - it.madeAt in 0..SPORTS_MATCH_CACHE_MS
+            }
+        }.getOrNull() else null
         // Only the channels last time's games used, not a lookup of every channel.
         val wanted = HashSet<String>()
         for (i in 0 until arr.length()) {
@@ -1916,16 +2143,23 @@ internal object SportsRepository {
             for (j in 0 until items.length()) {
                 val it = items.getJSONObject(j)
                 val ch = chans[it.getString("k")] ?: continue
+                if ("${o.getString("id")}|${ch.key}" in blocked) continue
                 val how = it.optString("hr").takeIf { hr -> hr.isNotEmpty() }?.let(MatchReason::decode)
                     ?: MatchReason.fromEnglish(it.optString("h"))
                 val title = if (!it.isNull("guideTitle")) it.getString("guideTitle") else how.guideEvidenceTitle(null)
-                list += ChannelMatch(ch, it.getInt("s"), how, null, if (it.isNull("q")) null else it.getString("q"), it.optBoolean("c"), title)
+                val program = it.optString("program").takeIf { raw -> candidate != null && raw.isNotEmpty() }?.let { raw ->
+                    runCatching { Json.decodeFromString(EpgProgram.serializer(), raw) }.getOrNull()
+                }
+                list += ChannelMatch(ch, it.getInt("s"), how, program, if (it.isNull("q")) null else it.getString("q"), it.optBoolean("c"), title)
             }
             if (list.isNotEmpty()) out[o.getString("id")] = list
         }
+        val expectedRows = (0 until arr.length()).sumOf { arr.getJSONObject(it).getJSONArray("m").length() }
         synchronized(publishLock) {
-            if (!fullMatchesPublished && out.isNotEmpty()) {
+            if (!fullMatchesPublished && out.isNotEmpty() && profileGeneration == prefs.activeProfileGeneration) {
                 _matches.update { current -> restoreUnsearchedMatches(out, current, recentSearches.keys) }
+                // Only a complete, unmodified restored set may validate a saved full search.
+                if (recentSearches.isEmpty() && out.values.sumOf { it.size } == expectedRows) restoredSnapshot = candidate
                 LiveTvLoadReport.add("Sports: read last time's channels for ${out.size} games while matching again")
             }
         }
@@ -1950,6 +2184,7 @@ internal object SportsRepository {
     private val recentSearches = LinkedHashMap<String, Long>()
     private var searchSequence = 0L
     @Volatile private var initialMatchesRead = false
+    private val initialMatchesReady = MutableStateFlow(false)
     private var fullMatchesPublished = false
     private val publishLock = SynchronizedObject()
     private val manualSearch = Mutex()
@@ -1991,7 +2226,41 @@ internal object SportsRepository {
         }
     }
 
-    private suspend fun runMatch(quickOnly: Boolean = false) = withContext(Dispatchers.Default) {
+    /**
+     * A stable cache key uses the stored guide content fingerprint, not the in-process generation
+     * counter. Include visibility, real matching rules, today/time window and event identities.
+     * Scores and clocks are deliberately absent.
+     */
+    private fun matchStamp(
+        channels: List<LiveChannel>, live: LiveTvSettings, user: LiveUserState,
+        rules: SportsSettings, mine: SportsFollows, now: Long,
+    ): Long? {
+        val guide = runCatching { EpgStore.sportsRevision() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val d = SportsMatchDigest().add(guide).add(prefs.activeProfile.value).add(dayStart(0))
+            .add(now / SPORTS_MATCH_CACHE_MS).add(live.epgOffsetMinutes)
+            .add(rules.toJson()).add(mine.toJson()).add(BackupOrder.ranking(live))
+            .add(user.channelQuality.hashCode()).add(channels.size)
+        for (ch in channels) d.add(ch.key).add(ch.name).add(ch.groupId).add(ch.group).add(ch.number)
+            .add(ch.catchup).add(ch.stalker != null)
+        // Data underlying guide/event deduplication: do not depend on whether guide-only cards
+        // have already been reconstructed after launching.
+        val inputs = listOf(leagueData.value, weekData.value, fixtureData.value, tsdbData.value,
+            aheadData.value, scheduleData.value, lookedUp.value)
+        for (input in inputs) {
+            val relevant = input.values.asSequence().flatMap { it.events.asSequence() }
+                .filter { it.startMs in (now - 12 * HOUR)..(now + SportsMatcher.AHEAD_MS + HOUR) ||
+                    it.id in rules.eventChannels || it.leagueId in rules.leagueChannels }
+                .sortedBy { it.id }.toList()
+            d.add(relevant.size)
+            relevant.forEach { d.event(it) }
+        }
+        val listings = tvData.value.filter { it.startMs in (now - DAY)..(now + SportsMatcher.AHEAD_MS + 3 * HOUR) }
+        d.add(listings.size)
+        listings.forEach { d.add(it.name).add(it.startMs).add(it.channels.hashCode()) }
+        return d.value()
+    }
+
+    private suspend fun runMatch(quickOnly: Boolean = false, allowReuse: Boolean = false): SportsMatchSnapshot? = withContext(Dispatchers.Default) {
         val requested = synchronized(publishLock) { recentSearches.toMap() }
         val live = prefs.currentSettings()
         val ranking = BackupOrder.ranking(live)
@@ -2000,7 +2269,7 @@ internal object SportsRepository {
         val saved = settings.value
         val s = SportsPickedChannels.resolve(saved, all)
         val channels = matchingChannels(all, live, user, s)
-        if (channels.isEmpty()) return@withContext
+        if (channels.isEmpty()) return@withContext null
         _matching.value = true
         try {
             val now = LiveTvClock.nowMs()
@@ -2009,6 +2278,54 @@ internal object SportsRepository {
             val excluded = SportsGuideTitleExclusions(f.excludedGuideTitles)
             val guideLeagues = SportsCatalog.all.filter { it.guideOnly }
             val keys = channels.associateBy { it.key }
+            val profile = prefs.activeProfile.value
+            val generation = liveRepo.guideGeneration.value
+            val stamp = if (isIos && !quickOnly) matchStamp(channels, live, user, s, f, now) else null
+            val readCache = if (isIos && !quickOnly) SportsGuideReadCache.open(channels) else null
+            if (allowReuse && isIos && stamp != null) {
+                val cached = restoredSnapshot
+                restoredSnapshot = null
+                if (cached != null && cached.reusable(stamp, now, cached.matchesDigest) &&
+                    cached.days.map { it.start }.toSet() == (-1..1).map { dayStart(it) }.toSet() &&
+                    cached.days.all { d -> d.candidates.all { it.channel in keys } } &&
+                    _matches.value.values.all { rows -> rows.all { it.channel.key in keys } }) {
+                    val restored = cached.days.associate { d -> d.start to d.candidates.map { it.restore() } }
+                    val reused = synchronized(publishLock) {
+                        if (recentSearches.isNotEmpty() || fullMatchesPublished ||
+                            profile != prefs.activeProfile.value || generation != liveRepo.guideGeneration.value ||
+                            all !== liveRepo.allDisplayChannels.value || user != prefs.currentUserState() ||
+                            settings.value != saved || follows.value != f) false
+                        else {
+                            guideCandidates.value = restored
+                            fullMatchesPublished = true
+                            true
+                        }
+                    }
+                    if (reused) {
+                        LiveTvLoadReport.add("Sports: reused unchanged full match for ${_matches.value.size} games")
+                        rebuildLiveScores()
+                        return@withContext cached
+                    }
+                }
+            }
+            val days = LinkedHashMap<Long, List<SportsMatcher.GuideCandidate>>()
+            fun readDays(publishEarly: Boolean) {
+                val offsets = if (publishEarly) listOf(0, -1, 1) else listOf(-1, 0, 1)
+                val started = LiveTvClock.nowMs()
+                for (offset in offsets) {
+                    val start = dayStart(offset)
+                    days[start] = runCatching {
+                        matcher.guideCandidates(start, dayStart(offset + 1), guideLeagues, f.words, keys, shift, readCache)
+                    }.getOrDefault(emptyList())
+                    if (publishEarly && profile == prefs.activeProfile.value) {
+                        // Keep other already-restored days until their own refresh completes.
+                        guideCandidates.update { old -> old + (start to days.getValue(start)) }
+                    }
+                }
+                if (profile == prefs.activeProfile.value) guideCandidates.value = days.toMap()
+                if (isIos) LiveTvLoadReport.add("Sports: guide-only cards read in ${LiveTvClock.nowMs() - started} ms (${readCache?.candidateHits ?: 0} cached days)")
+            }
+            if (isIos && !quickOnly) readDays(publishEarly = true)
             // Channels found from names, listed networks and your picks go on game cards before
             // the much longer guide search. Channel names (event channels like "SMU @ Notre Dame")
             // are looked for in every game, since that's quick and such channels rarely have
@@ -2016,7 +2333,9 @@ internal object SportsRepository {
             // to what's already shown; the guide search's results replace them when it finishes.
             val quickAt = LiveTvClock.nowMs()
             val quickEvents = listingMatchEvents(now)
-            if (quickEvents.isNotEmpty()) runCatching {
+            // The previous matches already put channels on cards. Avoid running the expensive
+            // network pass twice on iOS when a full search immediately follows.
+            if (quickEvents.isNotEmpty() && (!isIos || quickOnly || _matches.value.isEmpty() || requested.isNotEmpty())) runCatching {
                 matcher.match(SportsMatcher.Input(events = quickEvents, channels = channels, quality = user.channelQuality,
                     shiftMs = shift, settings = s, now = now, readGuide = false, networksUntil = now + 3 * HOUR,
                     excludedGuideTitles = excluded, channelRanking = ranking, byKey = keys))
@@ -2030,15 +2349,8 @@ internal object SportsRepository {
                     rebuildLiveScores()
                 }
             }
-            if (quickOnly) return@withContext
-            val days = HashMap<Long, List<SportsMatcher.GuideCandidate>>()
-            for (offset in -1..1) {
-                val start = dayStart(offset)
-                days[start] = runCatching {
-                    matcher.guideCandidates(start, dayStart(offset + 1), guideLeagues, f.words, keys, shift)
-                }.getOrDefault(emptyList())
-            }
-            guideCandidates.value = days
+            if (quickOnly) return@withContext null
+            if (!isIos) readDays(publishEarly = false)
             // This round's guide hits (the published copy catches up a moment later).
             val scheduled = listingMatchEvents(now) { days.values.flatMap { matcher.guideEvents(it, excluded, now) } }
             val extra = if (requested.isEmpty()) emptyList() else {
@@ -2057,6 +2369,8 @@ internal object SportsRepository {
                     // Nobody is looking at the Sports page: take short breaks so the phone stays smooth.
                     excludedGuideTitles = excluded,
                     gentle = viewers.value == 0,
+                    requireCompleteGuide = stamp != null,
+                    guideReadCache = readCache,
                     channelRanking = ranking,
                     byKey = keys,
                 )
@@ -2071,7 +2385,20 @@ internal object SportsRepository {
                 fullMatchesPublished = true
             }
             LiveTvLoadReport.add(result.summary)
+            if (readCache != null) LiveTvLoadReport.add("Sports: guide search reused ${readCache.slotHits} slots; read ${readCache.slotMisses} new slots")
             rebuildLiveScores()
+            // Save only a completed, bounded snapshot for the iOS cache. If inputs changed while
+            // matching, leave the matches usable but don't claim they are fully up to date.
+            val same = isIos && stamp != null && generation == liveRepo.guideGeneration.value &&
+                profile == prefs.activeProfile.value && all === liveRepo.allDisplayChannels.value &&
+                live == prefs.currentSettings() && settings.value == saved && follows.value == f &&
+                user == prefs.currentUserState() && matchStamp(channels, live, user, s, f, now) == stamp &&
+                synchronized(publishLock) { recentSearches == requested }
+            if (same && days.values.sumOf { it.size } in 1..12_000 && result.matches.isNotEmpty()) {
+                SportsMatchSnapshot(stamp!!, LiveTvClock.nowMs(), days.map { (day, candidates) ->
+                    CachedGuideDay(day, candidates.map { CachedGuideCandidate.from(it) })
+                })
+            } else null
         } finally {
             _matching.value = false
         }
@@ -2161,6 +2488,7 @@ internal object SportsRepository {
         }
         collect(_matches.value)
         collect(_addonLive.value)
+        findMovedOn(evs, LiveTvClock.nowMs(), guideNow)
         val out = HashMap<String, SportsEvent>()
         val cards = HashMap<String, SportsEvent>()
         for ((key, found) in perChannel) {
@@ -2201,8 +2529,10 @@ internal object SportsRepository {
             var before: Map<String, SportsEvent> = emptyMap()
             events.collect { list ->
                 val now = list.associateBy { it.id }
+                // Update the player and channel score overlays when the published events
+                // actually change, including Score Delay Off (not at the end of a catalogue sweep).
+                runCatching { rebuildLiveScores() }
                 if (scoreDelayMs.value > 0 && before.isNotEmpty()) {
-                    runCatching { rebuildLiveScores() }
                     list.filter { ev -> before[ev.id].let { it != null && it !== ev && (it.sides != ev.sides || it.state != ev.state) } }
                         .groupBy { it.leagueId }
                         .forEach { (leagueId, changed) ->
@@ -2527,27 +2857,40 @@ internal object SportsRepository {
         prefs.editSportsSettings { raw -> editSportsSettingsJson(raw) { s -> transform(s.copy(showInSidebar = flag)) } }
     }
 
+    /** Commit the region choice and read back the effective preference before dismissing its picker. */
+    fun setChannelRegion(code: String): Boolean {
+        if (ChannelRegions.all.none { it.first == code }) return false
+        val before = SportsSettings.fromJson(prefs.sportsSettingsNow()).channelRegion
+        val stored = runCatching {
+            updateSettings { it.copy(channelRegion = code) }
+            SportsSettings.fromJson(prefs.sportsSettingsNow()).channelRegion
+        }.getOrNull()
+        LiveTvLoadReport.add("Sports: channel region ${before.ifBlank { "all" }} -> ${code.ifBlank { "all" }}; saved ${stored?.ifBlank { "all" } ?: "failed"}")
+        return stored == code
+    }
+
     /** Sports on or off for the profile in use (Settings → Menu & Features). */
     fun setShowInSidebar(on: Boolean) = prefs.setSportsShowInSidebar(on)
 
     /** Turn a league on or off for All Events (Edit League List); a league just turned on is fetched right away. */
-    fun toggleLeagueShown(league: League) {
-        updateSettings { SportsCatalog.toggleShown(league, it) }
-        kick.value++
+    fun setLeagueShown(league: League, on: Boolean) {
+        val mine = followedLeagueIds(follows.value)
+        updateSettings { SportsCatalog.withOn(league, on, mine, it) }
+        kick.update { it + 1 }
     }
 
-    /** Turns all of [leagues] on or off for All Events (leagues you follow stay on). */
+    /** Turns all of [leagues] on or off for All Events (leagues you follow too; their games stay in My Sports). */
     fun setLeaguesShown(leagues: Collection<League>, on: Boolean) {
         val mine = followedLeagueIds(follows.value)
         updateSettings { SportsCatalog.setShown(leagues, on, mine, it) }
-        kick.value++
+        kick.update { it + 1 }
     }
 
-    /** In your region and switched off (not counting leagues you follow): the "hidden" count on All Events. */
+    /** In your region (or on through something you follow) and switched off: the "hidden" count on All Events. */
     fun hiddenLeagueCount(s: SportsSettings = settings.value, f: SportsFollows = follows.value): Int {
         val region = SportsCatalog.regionOf(s)
         val mine = followedLeagueIds(f)
-        return SportsCatalog.all.count { region in it.regions && !SportsCatalog.shown(it, s) && it.id !in mine }
+        return SportsCatalog.all.count { (region in it.regions || it.id in mine) && !SportsCatalog.isOn(it, s, mine) }
     }
 
     fun updateFollows(transform: (SportsFollows) -> SportsFollows) {
@@ -2562,7 +2905,7 @@ internal object SportsRepository {
             pickPending = true
             kickMatch("event listings changed")
         }
-        kick.value++
+        kick.update { it + 1 }
     }
 
     fun toggleTeam(team: TeamInfo) {
@@ -2590,6 +2933,7 @@ internal object SportsRepository {
     fun setPins(ids: Collection<String>, on: Boolean) {
         val set = ids.toSet()
         val added = if (on) set.filter { it !in follows.value.pins } else emptyList()
+        if (on) showAgain(ids)
         updateFollows { f ->
             if (on) f.copy(pins = f.pins + ids.filter { it !in f.pins }, unpinned = f.unpinned - set, setUp = true)
             else f.copy(pins = f.pins.filter { it !in set }, unpinned = f.unpinned + set)
@@ -2597,8 +2941,14 @@ internal object SportsRepository {
         added.forEach { id -> SportsCatalog.league(id)?.let { GameAlerts.onFollowed(it.name) } }
     }
 
+    /** Following a whole league turns it back on in All Events, if you had turned it off there. */
+    private fun showAgain(ids: Collection<String>) {
+        if (ids.any { "-$it" in settings.value.hiddenLeagues }) updateSettings { SportsCatalog.withoutOff(ids, it) }
+    }
+
     fun togglePin(leagueId: String) {
         val adding = leagueId !in follows.value.pins
+        if (adding) showAgain(listOf(leagueId))
         updateFollows { f ->
             if (leagueId in f.pins) f.copy(pins = f.pins - leagueId, unpinned = f.unpinned + leagueId)
             else f.copy(pins = f.pins + leagueId, unpinned = f.unpinned - leagueId, setUp = true)
@@ -2632,6 +2982,8 @@ internal object SportsRepository {
 
     fun markSetUp() = updateFollows { it.copy(setUp = true) }
 
+    fun markCardStyleAsked() = updateFollows { it.copy(cardStyleAsked = true) }
+
     fun isReminded(ev: SportsEvent): Boolean = follows.value.reminders.any { it.eventId == ev.id }
 
     fun toggleReminder(ev: SportsEvent) {
@@ -2656,7 +3008,7 @@ internal object SportsRepository {
 
     /** Whether [ev]'s reminder opens the game by itself: its own choice, else the setting. */
     fun switchesFor(ev: SportsEvent): Boolean =
-        follows.value.reminders.firstOrNull { it.eventId == ev.id }?.autoSwitch ?: settings.value.autoSwitch
+        follows.value.reminders.firstOrNull { it.eventId == ev.id }?.autoSwitch ?: settings.value.reminderPlaysGame
 
     fun dropReminder(eventId: String) = updateFollows { f -> f.copy(reminders = f.reminders.filterNot { it.eventId == eventId }) }
 
@@ -2723,7 +3075,7 @@ internal object SportsRepository {
     fun bestChannel(eventId: String): ChannelMatch? =
         visibleChannelMatches.value[eventId]?.let { own ->
             val ranking = BackupOrder.ranking(prefs.settings.value)
-            ChannelRegions.regionFirst(orderSportsMatches(own, ranking), settings.value.channelRegion)
+            ChannelRegions.regionFirst(orderSportsMatches(own, ranking), settings.value.channelRegion).doubtfulLast()
         }?.firstOrNull()
 
     /** Opened cards and explicit reminders still resolve when their listing source is hidden. */
@@ -2769,7 +3121,7 @@ internal object SportsRepository {
     /** The ESPN (US Eastern) dates for yesterday, today and tomorrow. */
     private fun espnDays(now: Long): List<String> = listOf(now - DAY, now, now + DAY).map { SportsDates.dayKey(it) }
 
-    private fun safe(id: String) = id.replace(Regex("[^a-zA-Z0-9]+"), "_")
+    private fun safe(id: String) = id.replace(NOT_FILE_SAFE, "_")
 
     /** Racing series with a drivers' table on ESPN. */
     private val RACING_TABLES = setOf("racing/f1", "racing/nascar-premier", "racing/nascar-secondary", "racing/nascar-truck", "racing/irl")
@@ -2816,6 +3168,8 @@ object SportsLive {
     val byChannel = MutableStateFlow<Map<String, SportsEvent>>(emptyMap())
     /** Channel key -> the live game on it (with or without a score). */
     val cardByChannel = MutableStateFlow<Map<String, SportsEvent>>(emptyMap())
+    /** The channel and the game of the replay being opened, for its card while it loads. */
+    val replaying = MutableStateFlow<Pair<String, SportsEvent>?>(null)
     /** Channel key to the game picked to watch on it from its game page. */
     val picked = MutableStateFlow<Pair<String, String>?>(null)
     /** Every alert, in turn (several games can score or finish in one update; none is lost). */

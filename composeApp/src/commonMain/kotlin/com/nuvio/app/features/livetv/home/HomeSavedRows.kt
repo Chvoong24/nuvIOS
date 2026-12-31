@@ -1,5 +1,6 @@
 package com.nuvio.app.features.livetv.home
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -209,6 +210,11 @@ internal fun DownloadsHomeRow(title: String, sectionPadding: Dp, modifier: Modif
     }
 }
 
+/** A recorded game's card, never with the score. */
+private fun gamePicture(game: com.nuvio.app.features.livetv.sports.SportsEvent?): (@Composable () -> Unit)? = game?.let { ev ->
+    { com.nuvio.app.features.livetv.ui.sports.GamePosterCard(ev, Modifier.fillMaxSize(), aired = true) }
+}
+
 @Composable
 internal fun RecordingsHomeRow(title: String, sectionPadding: Dp, modifier: Modifier) {
     val owner = rememberHomeSavedRowOwner()
@@ -227,9 +233,11 @@ internal fun RecordingsHomeRow(title: String, sectionPadding: Dp, modifier: Modi
         when (entry) {
             is RecordedShow -> {
                 val newest = entry.episodes.maxBy { recordingAiredMs(it) }
+                val game = com.nuvio.app.features.livetv.record.rememberRecordingGame(newest)
                 NuvioPosterCard(
+                    picture = gamePicture(game),
                     title = entry.title,
-                    imageUrl = rememberRecordingPoster(entry.title, newest.channelName) ?: newest.channelLogo,
+                    imageUrl = rememberRecordingPoster(entry.title, newest.channelName, newest.showLengthMs) ?: newest.channelLogo,
                     fallbackImageUrl = newest.channelLogo,
                     detailLine = pluralStringResource(Res.plurals.livetv_rec_episodes, entry.episodes.size, entry.episodes.size),
                     // A show opens its folder on Recordings.
@@ -239,9 +247,11 @@ internal fun RecordingsHomeRow(title: String, sectionPadding: Dp, modifier: Modi
             }
             is SingleRecording -> {
                 val r = entry.rec
+                val game = com.nuvio.app.features.livetv.record.rememberRecordingGame(r)
                 NuvioPosterCard(
+                    picture = gamePicture(game),
                     title = r.title,
-                    imageUrl = rememberRecordingPoster(r.title, r.channelName) ?: r.channelLogo,
+                    imageUrl = rememberRecordingPoster(r.title, r.channelName, r.showLengthMs) ?: r.channelLogo,
                     fallbackImageUrl = r.channelLogo,
                     detailLine = r.episode ?: r.channelName,
                     // Plays where you left off; hold opens Recordings (its options).

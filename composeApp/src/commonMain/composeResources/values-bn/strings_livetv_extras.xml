@@ -120,7 +120,7 @@
     <string name="livetv_weekday_fri">শুক্র</string>
     <string name="livetv_weekday_sat">শনি</string>
     <string name="livetv_weekday_sun">রবি</string>
-    <string name="livetv_sports_leagues_remove_desc">যেসব লিগ আর দেখতে চান না সেগুলো সরান। ফিরিয়ে না আনা পর্যন্ত সেগুলো আর দেখাবে না। আপনি যে লিগগুলো ফলো করেন সেগুলো সবসময় দেখাবে।</string>
+    <string name="livetv_sports_leagues_remove_desc">যেসব লিগ আর দেখতে চান না সেগুলো সরান। ফিরিয়ে না আনা পর্যন্ত সেগুলো আর দেখাবে না।</string>
     <string name="livetv_sports_search_leagues">লিগ খুঁজুন</string>
     <string name="livetv_sports_no_leagues_match">কোনো লিগ মেলেনি</string>
     <string name="livetv_sports_on_all_events">সব ইভেন্টে</string>

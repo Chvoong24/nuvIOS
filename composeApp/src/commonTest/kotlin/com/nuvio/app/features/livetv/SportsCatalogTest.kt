@@ -70,6 +70,27 @@ class SportsCatalogTest {
         assertEquals("AEW Collision", SportsCatalog.withoutSmallMarks("AEW Collision ᴸᴵⱽᴱ"))
     }
 
+
+    @Test
+    fun fastGuideNormalizationMatchesOriginalAcrossAsciiAndUnicode() {
+        fun reference(value: String): String {
+            val plain = com.nuvio.app.features.livetv.sports.SportsPlatform.foldAccents(
+                SportsCatalog.plainSmall(SportsCatalog.joinInitials(value))
+            )
+            return " " + plain.lowercase().replace("&", " and ").replace(Regex("[^a-z0-9]+"), " ")
+                .trim().replace(Regex(" +"), " ") + " "
+        }
+        val fixtures = listOf("", " ", "&", "A&&B", " N.E.C. - U.S.A. ", "A. Smith",
+            "Gaúcho vs. São Paulo", "Collision ᴸᴵⱽᴱ", "東京・cup", "A\tB\nC\rD", "A\u0000B")
+        for (value in fixtures) assertEquals(reference(value), SportsCatalog.norm(value), value)
+        val random = kotlin.random.Random(250)
+        val alphabet = (32..126).map(Int::toChar) + listOf('\t', '\n', '\r')
+        repeat(2_000) {
+            val value = buildString { repeat(random.nextInt(150)) { append(alphabet.random(random)) } }
+            assertEquals(reference(value), SportsCatalog.norm(value), value)
+        }
+    }
+
     @Test
     fun teamNamesCoverAliasesAndSchools() {
         val epl = SportsCatalog.league("soccer/eng.1")!!
@@ -96,5 +117,20 @@ class SportsCatalogTest {
         assertEquals("RAW", wrestlingHeadline("RAW #1743"))
         assertEquals("Friday Night SmackDown", wrestlingHeadline("WWE Friday Night SmackDown"))
         assertNotNull(SportsCatalog.regionName("UK"))
+    }
+
+    @Test
+    fun aLeagueYouFollowCanBeTurnedOffAndOn() {
+        for (region in listOf("US", "UK")) for (league in SportsCatalog.leagues) {
+            val mine = setOf(league.id)
+            val before = SportsSettings(region = region)
+            assertTrue(SportsCatalog.isOn(league, before, mine))
+            val off = SportsCatalog.withOn(league, false, mine, before)
+            assertFalse(SportsCatalog.isOn(league, off, mine))
+            // It stays off once nothing you follow puts it on any more, and can still be turned on.
+            assertFalse(SportsCatalog.isOn(league, off, emptySet()))
+            assertTrue(SportsCatalog.isOn(league, SportsCatalog.withOn(league, true, emptySet(), off), emptySet()))
+            assertTrue(SportsCatalog.isOn(league, SportsCatalog.withOn(league, true, mine, off), mine))
+        }
     }
 }

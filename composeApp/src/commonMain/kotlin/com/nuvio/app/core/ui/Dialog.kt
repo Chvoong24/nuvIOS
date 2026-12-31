@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,9 @@ enum class DialogButtonStyle {
     Destructive,
 }
 
+/** Opt-in only for a picker that is already presented by a native sheet. */
+internal val LocalInlineDialogSurface = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DialogSurface(
@@ -53,7 +57,7 @@ fun DialogSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    BasicAlertDialog(onDismissRequest = onDismissRequest, properties = properties) {
+    val panel: @Composable () -> Unit = {
         Surface(
             modifier = modifier
                 .fillMaxWidth()
@@ -85,6 +89,8 @@ fun DialogSurface(
             }
         }
     }
+    if (LocalInlineDialogSurface.current) panel()
+    else BasicAlertDialog(onDismissRequest = onDismissRequest, properties = properties) { panel() }
 }
 
 @Composable

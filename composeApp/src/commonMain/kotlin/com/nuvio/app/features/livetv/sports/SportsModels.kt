@@ -211,9 +211,27 @@ data class ChannelMatch(
     val quality: String?,
     val catchup: Boolean,
     /** Title supporting an automatic guide match, kept when its programme has expired from the cache. */
-    val guideEvidenceTitle: String? = how.guideEvidenceTitle(program)
+    val guideEvidenceTitle: String? = how.guideEvidenceTitle(program),
+    /** Kept, but after every other channel: its guide names only one of the teams, or has moved on to something else. */
+    val doubtful: Boolean = false,
 ) {
     val sure: Boolean get() = score >= 80
+}
+
+/** The [ChannelMatch.doubtful] channels after the rest, whatever put them in this order. The same list when nothing moves. */
+internal fun List<ChannelMatch>.doubtfulLast(): List<ChannelMatch> {
+    val first = indexOfFirst { it.doubtful }
+    if (first < 0 || (first until size).all { this[it].doubtful }) return this
+    return filterNot { it.doubtful } + filter { it.doubtful }
+}
+
+/** Marks the channels in [movedOn] (by game) as doubtful, and puts them after the game's others. */
+internal fun Map<String, List<ChannelMatch>>.withMovedOn(movedOn: Map<String, Set<String>>): Map<String, List<ChannelMatch>> {
+    if (movedOn.isEmpty()) return this
+    return mapValues { (id, list) ->
+        val keys = movedOn[id] ?: return@mapValues list
+        list.map { if (it.channel.key in keys && !it.doubtful) it.copy(doubtful = true) else it }.doubtfulLast()
+    }
 }
 
 /** What kind of replay or highlight a video is (shared by add-on lists and official videos). */
@@ -376,7 +394,7 @@ data class SportsSettings(
     /** Score Delay: scores, clocks and results show this many seconds late, to match an IPTV stream's delay (0 = off). */
     val scoreDelaySeconds: Int = 30,
     val scoreOnInfoBar: Boolean = true,
-    /** A short card when the game being watched scores (same key as the TV app, so it syncs). */
+    /** The TV app's: goals in other games. See [goalsWhileWatching] for the phone's. */
     val goalPopups: Boolean = true,
     val bestChannelFirst: Boolean = true,
     /** Game Autoplay (same keys as the TV app): only set once someone picks a mode, so it syncs only then. */
@@ -420,12 +438,26 @@ data class SportsSettings(
     val showCondensed: Boolean = true,
     val autoCheckChannels: Boolean = false,
     val checkChannelsDuringPlayback: Boolean = false,
-    val cardDesign: String = "gradient",
+    val cardDesign: String = "split",
+    /** The betting line on game cards and game pages ("KC -3.5", see [SportsSpreads]). */
+    val showSpread: Boolean = false,
     // Preserve absence when editing a backup made before these controls existed.
     val cornerCard: Boolean? = null,
     val pinnedScores: Boolean? = null,
     val tsdbKey: String? = null,
+    // The TV app uses goalPopups, scoreOnInfoBar and autoSwitch for something else (goals in other games, its
+    // info bar, changing channel by itself), so the phone keeps its own. Null: not chosen here yet, as before.
+    val phoneGoalPopups: Boolean? = null,
+    val phoneChannelScores: Boolean? = null,
+    val phoneReminderPlays: Boolean? = null,
 ) {
+    /** A short card when the game being watched scores. */
+    val goalsWhileWatching: Boolean get() = phoneGoalPopups ?: goalPopups
+    /** The live score on a channel's row in the list. */
+    val scoresOnChannels: Boolean get() = phoneChannelScores ?: scoreOnInfoBar
+    /** Tapping a reminder plays the game straight away. */
+    val reminderPlaysGame: Boolean get() = phoneReminderPlays ?: autoSwitch
+
     /** What tapping a live game does: open its page until a mode is picked. */
     val gameAutoplay: SportsAutoplayMode get() = gameAutoplayChoice ?: SportsAutoplayMode.OFF
 
@@ -436,10 +468,14 @@ data class SportsSettings(
         .put("scoreDelaySeconds", scoreDelaySeconds)
         .put("scoreOnInfoBar", scoreOnInfoBar)
         .put("cardDesign", cardDesign)
+        .put("showSpread", showSpread)
         .apply {
             cornerCard?.let { put("cornerCard", it) }
             pinnedScores?.let { put("pinnedScores", it) }
             tsdbKey?.let { put("tsdbKey", it) }
+            phoneGoalPopups?.let { put("phoneGoalPopups", it) }
+            phoneChannelScores?.let { put("phoneChannelScores", it) }
+            phoneReminderPlays?.let { put("phoneReminderPlays", it) }
         }
         .put("goalPopups", goalPopups)
         .put("bestChannelFirst", bestChannelFirst)
@@ -481,9 +517,13 @@ data class SportsSettings(
                     scoreDelaySeconds = o.optInt("scoreDelaySeconds", d.scoreDelaySeconds).coerceAtLeast(0),
                     scoreOnInfoBar = o.optBoolean("scoreOnInfoBar", d.scoreOnInfoBar),
                     cardDesign = o.optString("cardDesign", d.cardDesign),
+                    showSpread = o.optBoolean("showSpread", d.showSpread),
                     cornerCard = if (o.has("cornerCard")) o.optBoolean("cornerCard", true) else null,
                     pinnedScores = if (o.has("pinnedScores")) o.optBoolean("pinnedScores", true) else null,
                     tsdbKey = if (o.has("tsdbKey")) o.optString("tsdbKey", "") else null,
+                    phoneGoalPopups = if (o.has("phoneGoalPopups")) o.optBoolean("phoneGoalPopups", true) else null,
+                    phoneChannelScores = if (o.has("phoneChannelScores")) o.optBoolean("phoneChannelScores", true) else null,
+                    phoneReminderPlays = if (o.has("phoneReminderPlays")) o.optBoolean("phoneReminderPlays", true) else null,
                     goalPopups = o.optBoolean("goalPopups", d.goalPopups),
                     bestChannelFirst = o.optBoolean("bestChannelFirst", d.bestChannelFirst),
                     gameAutoplayChoice = SportsAutoplayMode.entries.firstOrNull { it.name == o.optString("gameAutoplay") },
@@ -551,6 +591,8 @@ data class SportsFollows(
     val reminders: List<SportsReminder> = emptyList(),
     /** True once Pick Your Teams has been seen (it opens by itself the first time otherwise). */
     val setUp: Boolean = false,
+    /** True once the card designs have been shown, here or on the TV (Sports opens with them once). */
+    val cardStyleAsked: Boolean = false,
     /** Leagues with their own button in the Sports top bar (and a row under My Teams), in order. */
     val pins: List<String> = emptyList(),
     /** Leagues taken off the top bar (not added back by themselves when you follow a team there). */
@@ -588,6 +630,9 @@ data class SportsFollows(
         return teams.any { it.teamId == teamId && (it.leagueId == leagueId || SportsCatalog.teamFamily(it.leagueId) == family) }
     }
 
+    /** A whole league is represented by a pin or the legacy leagues set. */
+    fun followsWholeLeague(leagueId: String): Boolean = leagueId in pins || leagueId in leagues
+
     /** The followed team [team] is, if any. */
     fun followedTeam(team: TeamInfo): FollowedTeam? {
         val family = SportsCatalog.teamFamily(team.leagueId)
@@ -608,6 +653,7 @@ data class SportsFollows(
             reminders.forEach { r -> a.put(JSONObject().put("e", r.eventId).put("t", r.title).put("s", r.startMs).also { o -> r.autoSwitch?.let { o.put("a", it) } }) }
         })
         .put("setUp", setUp)
+        .put("cardStyleAsked", cardStyleAsked)
         .put("pins", JSONArray(pins))
         .put("unpinned", JSONArray(unpinned.toList()))
         .put("order", JSONArray(order))
@@ -650,6 +696,7 @@ data class SportsFollows(
                     excludedGuideTitles = SportsGuideTitleExclusions.unique(o.optJSONArray("excludedGuideTitles").strings()),
                     reminders = reminders,
                     setUp = o.optBoolean("setUp", false),
+                    cardStyleAsked = o.optBoolean("cardStyleAsked", false),
                     // "Every game" leagues (from before there was one Follow) are followed leagues now.
                     pins = (o.optJSONArray("pins").strings() + o.optJSONArray("leagues").strings()).distinct(),
                     unpinned = o.optJSONArray("unpinned").strings().toSet(),

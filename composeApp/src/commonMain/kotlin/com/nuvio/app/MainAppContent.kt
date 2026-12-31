@@ -490,7 +490,8 @@ internal fun MainAppContent(
     val detailsFallbackTitle = stringResource(Res.string.meta_section_details_title)
     val watchPartyTitle = stringResource(Res.string.party_title)
     val liveTvGuideTitle = stringResource(Res.string.livetv_guide)
-    val liveTvSettingsTitle = stringResource(Res.string.compose_settings_page_livetv)
+    val liveTvSettingsTitle = stringResource(Res.string.extras_title)
+    val channelsSettingsTitle = stringResource(Res.string.extras_channels)
     val iosAvailabilityTitle = stringResource(Res.string.ios_availability_page_title)
     val liveTvCatchupUnavailable = stringResource(Res.string.livetv_catchup_unavailable)
     val liveTvOnDemandTitle = stringResource(Res.string.livetv_on_demand)
@@ -1314,6 +1315,9 @@ internal fun MainAppContent(
                 openVodSeeAll = { kind, categoryUid, title ->
                     navController.navigate(LiveTvOnDemandSeeAllRoute(kind = kind.key, categoryUid = categoryUid, title = title))
                 }
+                openTidyFolder = { folder, kind, title ->
+                    navController.navigate(LiveTvOnDemandFolderRoute(folder = folder, kind = kind.key, title = title))
+                }
                 // Downloaded and Recordings rows (Back comes back to Home).
                 openDownload = { item -> openDownloadedItem(item) }
                 openDownloadShow = { showId, title -> navController.navigate(DownloadShowRoute(showId, title)) }
@@ -2106,7 +2110,7 @@ internal fun MainAppContent(
                                     }
                                 },
                                 onEditMenuClick = {
-                                    requestedSettingsPageName = "PhoneMenu"
+                                    requestedSettingsPageName = "ExtrasHome"
                                     activateTab(AppScreenTab.Settings)
                                 },
                                 onLiveTvSettingsClick = {
@@ -2115,6 +2119,15 @@ internal fun MainAppContent(
                                         navController.navigate(SettingsPageRoute(pageName = "LiveTv", title = liveTvSettingsTitle))
                                     } else {
                                         requestedSettingsPageName = "LiveTv"
+                                        activateTab(AppScreenTab.Settings)
+                                    }
+                                },
+                                onLiveTvAddPlaylistClick = {
+                                    if (useNativeNavigation && !isTabletLayout) {
+                                        activateTab(AppScreenTab.Settings)
+                                        navController.navigate(SettingsPageRoute(pageName = "ExtrasChannels", title = channelsSettingsTitle))
+                                    } else {
+                                        requestedSettingsPageName = "ExtrasChannels"
                                         activateTab(AppScreenTab.Settings)
                                     }
                                 },
@@ -2333,6 +2346,17 @@ internal fun MainAppContent(
                 entry<LiveTvSportsLeagueRoute> { route ->
                     val onBack = rememberGuardedPopBackStack(navController, route)
                     SportsLeagueScreen(leagueId = route.leagueId, onBack = onBack, actions = sportsActions, modifier = Modifier.fillMaxSize())
+                }
+                entry<LiveTvOnDemandFolderRoute> { route ->
+                    val onBack = rememberGuardedPopBackStack(navController, route)
+                    com.nuvio.app.features.livetv.ui.OnDemandTidyFolderScreen(
+                        folder = route.folder,
+                        kindKey = route.kind,
+                        title = route.title,
+                        onBack = onBack,
+                        actions = onDemandActions,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
                 entry<LiveTvOnDemandSeeAllRoute> { route ->
                     val onBack = rememberGuardedPopBackStack(navController, route)

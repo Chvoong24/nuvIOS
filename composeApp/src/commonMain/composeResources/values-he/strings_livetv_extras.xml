@@ -125,7 +125,7 @@
     <string name="livetv_weekday_fri">ו׳</string>
     <string name="livetv_weekday_sat">ש׳</string>
     <string name="livetv_weekday_sun">א׳</string>
-    <string name="livetv_sports_leagues_remove_desc">הסירו ליגות שאתם לא רוצים לראות לעולם. הן נשארות מוסתרות עד שתחזירו אותן. ליגות שאתם עוקבים אחריהן תמיד מוצגות.</string>
+    <string name="livetv_sports_leagues_remove_desc">הסירו ליגות שאתם לא רוצים לראות לעולם. הן נשארות מוסתרות עד שתחזירו אותן.</string>
     <string name="livetv_sports_search_leagues">חיפוש ליגות</string>
     <string name="livetv_sports_no_leagues_match">אין ליגות תואמות</string>
     <string name="livetv_sports_on_all_events">בכל האירועים</string>

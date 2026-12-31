@@ -20,6 +20,14 @@ class StalkerProtocolTest {
             StalkerHttpResponse(200, body, finalUrl = url)
         }, { now })
 
+    @Test fun quotedPlayerNamesAreRemovedFromPlaybackCommands() {
+        val link = "https://cdn.example.test/live.ts"
+        assertEquals(link, StalkerWire.stripWrapper("'ffmpeg' $link"))
+        assertEquals(link, StalkerWire.stripWrapper("\"ffmpeg\" $link"))
+        assertEquals(link, StalkerWire.stripWrapper("ffmpeg $link"))
+        assertEquals(link, StalkerWire.stripWrapper(link))
+    }
+
     @Test fun stableConfigRefAndLocatorRoundTripWithoutSessionToken() {
         val stored = config.copy(username = "fixture-user", password = "fixture-password", deviceId = "fixture-device")
         assertEquals(stored, StalkerConfig.fromJson(stored.toJson()))
@@ -33,6 +41,22 @@ class StalkerProtocolTest {
         assertFalse(stored.toString().contains("fixture"))
         assertFalse(ref.toString().contains("ffrt"))
         assertFalse(locator.toString().contains("source-with-space"))
+    }
+
+    @Test fun boxTypeIsSavedOnlyWhenChangedAndSentToThePortal() = runBlocking {
+        assertFalse(config.toJson().containsKey("boxType"))
+        assertEquals("MAG250", StalkerConfig.fromJson(config.toJson())?.boxType)
+        val picked = config.copy(boxType = "MAG270")
+        assertEquals(picked, StalkerConfig.fromJson(picked.toJson()))
+        assertEquals("MAG250", StalkerBoxTypes.known("MAG270\r\nCookie: x"))
+        val seen = mutableListOf<Pair<Url, Map<String, String>>>()
+        StalkerClient(picked, StalkerTransport { url, headers ->
+            seen += Url(url) to headers
+            StalkerHttpResponse(200, if (Url(url).parameters["action"] == "handshake") """{"js":{"token":"fixture-token"}}"""
+                else """{"js":{"id":"fixture","status":0}}""")
+        }, { now }).authenticate()
+        assertTrue(seen.all { (_, headers) -> "MAG270" in headers["User-Agent"].orEmpty() && headers["X-User-Agent"] == "Model: MAG270; Link: Ethernet" })
+        assertEquals("MAG270", seen.first { it.first.parameters["action"] == "get_profile" }.first.parameters["stb_type"])
     }
 
     @Test fun endpointKeepsInstallationPathAndCustomRoutingButReplacesProtocolQuery() = runBlocking {

@@ -31,3 +31,49 @@ class SportsRefreshBatchTest {
         assertEquals(leagues.drop(9).take(8), pending.backgroundScoreBatch(emptySet(), emptySet(), startup = false))
     }
 }
+
+class SportsScoreSlotsTest {
+    private fun work(id: Int, urgent: Boolean = false, force: Boolean = false) = SportsScoreWork(
+        League("league-$id", Sport.FOOTBALL, "League $id", "L"), urgent, force, 0, 0L,
+    )
+
+    @Test
+    fun catalogueSweepCannotOccupyLiveSlots() {
+        val cold = (1..218).map { work(it) }
+        val initial = sportsScoreSlots(cold, emptyMap())
+        assertEquals(cold.take(3), initial)
+
+        val live = work(220, urgent = true)
+        val running = initial.associate { it.league.id to it.urgent }
+        assertEquals(listOf(live), sportsScoreSlots(cold + live, running))
+    }
+
+    @Test
+    fun completionOfOneLiveRequestDoesNotWaitForAnotherOrForCatalogue() {
+        val live = (221..224).map { work(it, urgent = true) }
+        val cold = (1..218).map { work(it) }
+        val initial = sportsScoreSlots(live + cold, emptyMap())
+        assertEquals(live.take(2) + cold.take(2), initial)
+        // One live call finishes; the other and both catalogue calls are still waiting.
+        val running = initial.drop(1).associate { it.league.id to it.urgent }
+        assertEquals(listOf(live[2]), sportsScoreSlots(live.drop(1) + cold, running))
+    }
+
+    @Test
+    fun backgroundBudgetNeverDefersLiveManualOrFollowedLeagues() {
+        val cold = work(1)
+        val manual = work(2, force = true)
+        val followed = work(3).copy(priority = 4)
+        val live = work(4, urgent = true)
+        assertEquals(listOf(live, manual, followed), sportsScoreSlots(listOf(cold, manual, followed, live), emptyMap(), 0))
+    }
+
+    @Test
+    fun reprioritisedRunningLeagueAndManualRefreshDoNotDuplicateARequest() {
+        val cold = work(1)
+        val nowLive = cold.copy(urgent = true, force = true)
+        val other = work(2, urgent = true, force = true)
+        val running = mapOf(cold.league.id to false)
+        assertEquals(listOf(other), sportsScoreSlots(listOf(nowLive, other, other), running))
+    }
+}

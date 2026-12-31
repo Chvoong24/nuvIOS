@@ -149,6 +149,9 @@ internal object LiveTvCloudSync {
 
     /** Only the official Nuvio server: that is the sign-in the sync service checks. */
     private fun isOfficialServer(): Boolean {
+        // This iOS build doesn't use Setup Sync: it would send the Nuvio sign-in token to CLOUD_URL,
+        // a third-party server, as soon as someone signs in. tokenFor() checks this before every call.
+        if (isIos) return false
         val config = ServerConfigurationRepository.active.value
         if (config.isCustom) return false
         val host = config.backendUrl.substringAfter("://").substringBefore('/').substringBefore(':')

@@ -38,7 +38,8 @@ Don't load these up front; open the one the task needs.
 
 ## Traps
 
-- `NUVIO_IOS_DISTRIBUTION` defaults to `appstore`: no plugins, P2P or Usenet. CI ships `full`.
+- Xcode builds use `full`, set in `iosApp/Configuration/Config.xcconfig`. Terminal Gradle uses
+  `local.properties` and falls back to `appstore` (no plugins, P2P or Usenet) if it isn't set there.
 - A new `AppRoute` must also be registered in `navigationSavedStateConfiguration`
   (`AppNavigationSupport.kt`), or saving state while that screen is open fails.
 - VPN routing must fail closed. Never fall back to a direct connection when protection is required.

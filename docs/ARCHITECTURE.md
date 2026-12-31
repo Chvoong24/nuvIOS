@@ -109,7 +109,7 @@ addresses for sync and sports data.
 
 `NUVIO_IOS_DISTRIBUTION` picks the source folder at build time, and `AppFeaturePolicy` holds the flags.
 
-| | `full` | `appstore` (default) |
+| | `full` | `appstore` |
 |---|---|---|
 | Plugins, P2P, Usenet | Yes | No |
 | Custom server connections | Yes | No |
@@ -117,8 +117,9 @@ addresses for sync and sports data.
 | In-app account deletion | No | Yes |
 
 The lookup order is the Gradle property `nuvio.ios.distribution`, then the environment variable, then
-`local.properties`. `scripts/build-ios-wireguard.sh` reads **only the environment variable**, so set
-that one to keep both parts of the build in agreement.
+`local.properties`, then `appstore`. `scripts/build-ios-wireguard.sh` reads **only the environment
+variable**. `iosApp/Configuration/Config.xcconfig` sets it to `full`, and Xcode passes it to both build
+scripts, which keeps them in agreement.
 
 ## VPN
 

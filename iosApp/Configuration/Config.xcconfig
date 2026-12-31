@@ -4,3 +4,6 @@ TEAM_ID=
 
 PRODUCT_NAME=Nuvio
 PRODUCT_BUNDLE_IDENTIFIER=com.nuvio.iptv.app
+
+// Xcode passes this to the Kotlin and VPN build scripts, which must use the same value.
+NUVIO_IOS_DISTRIBUTION=full

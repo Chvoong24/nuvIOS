@@ -85,6 +85,10 @@ import platform.Foundation.NSURL
 import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplication
 
+// Off because these releases are upstream's: installing one replaces this fork's build and brings back
+// Setup Sync, which sends the Nuvio sign-in token to a third-party server. Before turning it on, point
+// the URLs below and EXPECTED_IPA_URL at this fork's own releases.
+private const val SIDELOAD_UPDATES_ENABLED = false
 private const val IOS_APP_SOURCE_URL =
     "https://raw.githubusercontent.com/CoreyHayward/NuvioPlusIPTV-IOS/ios-source/distribution/source.json"
 private const val IOS_RELEASES_URL =
@@ -131,6 +135,9 @@ private enum class SideloadUpdateError {
 
 @Composable
 internal actual fun rememberSideloadUpdateAction(): (() -> Unit)? {
+    // Without an action, AppUpdaterHost doesn't show the banner host, so nothing checks for updates.
+    if (!SIDELOAD_UPDATES_ENABLED) return null
+
     val scope = rememberCoroutineScope()
     var showChooser by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }

@@ -61,6 +61,7 @@ import com.nuvio.app.core.ui.NuvioSectionLabel
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioSurfaceCard
 import com.nuvio.app.core.ui.nuvio
+import io.ktor.http.Url
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import com.nuvio.app.features.usenet.UsenetNoticeDialog
@@ -108,7 +109,7 @@ private fun AddonsPageHeader(
     modifier: Modifier = Modifier,
 ) {
     val uiState by AddonRepository.uiState.collectAsStateWithLifecycle()
-    val pendingTrackingConsent by AddonRepository.pendingTrackingConsent.collectAsStateWithLifecycle()
+    val pendingConsent by AddonRepository.pendingConsent.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
     var addonUrl by rememberSaveable { mutableStateOf("") }
     var formMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,8 +152,8 @@ private fun AddonsPageHeader(
                             AddonInstallModalState.Success(result.manifest.name)
                         }
 
-                        is AddAddonResult.TrackingConsentRequired -> {
-                            AddonRepository.requestTrackingConsent(result.manifest)
+                        is AddAddonResult.ConsentRequired -> {
+                            AddonRepository.requestConsent(result.manifest)
                             null
                         }
 
@@ -170,27 +171,44 @@ private fun AddonsPageHeader(
         }
     }
 
-    val trackingConsentManifest = pendingTrackingConsent
-    if (trackingConsentManifest != null) {
-        TrackingAddonConsentDialog(
-            manifest = trackingConsentManifest,
-            onInstall = {
-                installModalState = AddonInstallModalState.Checking
-                coroutineScope.launch {
-                    installModalState = when (val result = AddonRepository.installWithTrackingConsent(trackingConsentManifest)) {
-                        is AddAddonResult.Success -> {
-                            addonUrl = ""
-                            AddonInstallModalState.Success(result.manifest.name)
-                        }
-
-                        is AddAddonResult.TrackingConsentRequired -> null
-
-                        is AddAddonResult.Error -> AddonInstallModalState.Error(result.message)
+    pendingConsent?.let { manifest ->
+        val install: () -> Unit = {
+            installModalState = AddonInstallModalState.Checking
+            coroutineScope.launch {
+                installModalState = when (val result = AddonRepository.installWithConsent(manifest)) {
+                    is AddAddonResult.Success -> {
+                        addonUrl = ""
+                        AddonInstallModalState.Success(result.manifest.name)
                     }
+
+                    is AddAddonResult.ConsentRequired -> null
+
+                    is AddAddonResult.Error -> AddonInstallModalState.Error(result.message)
                 }
-            },
-            onDismiss = AddonRepository::dismissTrackingConsent,
-        )
+            }
+        }
+        if (manifest.isTrackingAddon) {
+            TrackingAddonConsentDialog(
+                manifest = manifest,
+                onInstall = install,
+                onDismiss = AddonRepository::dismissConsent,
+            )
+        } else {
+            NuvioStatusModal(
+                title = stringResource(Res.string.addons_link_consent_title),
+                // The host comes first because the addon chooses its own name.
+                message = stringResource(
+                    Res.string.addons_link_consent_body,
+                    Url(manifest.transportUrl).host,
+                    manifest.name,
+                ),
+                isVisible = true,
+                confirmText = stringResource(Res.string.addons_install_button),
+                dismissText = stringResource(Res.string.action_cancel),
+                onConfirm = install,
+                onDismiss = AddonRepository::dismissConsent,
+            )
+        }
     }
 
     val modalState = installModalState

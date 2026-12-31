@@ -987,16 +987,10 @@ internal fun MainAppContent(
                         }
                         NuvioToastController.show(getString(Res.string.addons_modal_checking_title))
                         AddonRepository.initialize()
-                        when (val result = AddonRepository.addAddon(deepLink.manifestUrl)) {
-                            is AddAddonResult.Success -> {
-                                NuvioToastController.show(
-                                    getString(Res.string.addons_modal_success_message, result.manifest.name),
-                                )
-                            }
+                        when (val result = AddonRepository.addAddon(deepLink.manifestUrl, requireConsent = true)) {
+                            is AddAddonResult.ConsentRequired -> AddonRepository.requestConsent(result.manifest)
 
-                            is AddAddonResult.TrackingConsentRequired -> {
-                                AddonRepository.requestTrackingConsent(result.manifest)
-                            }
+                            is AddAddonResult.Success -> Unit
 
                             is AddAddonResult.Error -> {
                                 NuvioToastController.show(result.message)

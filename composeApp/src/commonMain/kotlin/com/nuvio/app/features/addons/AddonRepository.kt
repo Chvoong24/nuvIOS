@@ -185,19 +185,19 @@ object AddonRepository {
         }
     }
 
-    private val _pendingTrackingConsent = MutableStateFlow<AddonManifest?>(null)
-    val pendingTrackingConsent: StateFlow<AddonManifest?> = _pendingTrackingConsent.asStateFlow()
+    private val _pendingConsent = MutableStateFlow<AddonManifest?>(null)
+    val pendingConsent: StateFlow<AddonManifest?> = _pendingConsent.asStateFlow()
 
-    fun requestTrackingConsent(manifest: AddonManifest) {
-        _pendingTrackingConsent.value = manifest
+    fun requestConsent(manifest: AddonManifest) {
+        _pendingConsent.value = manifest
     }
 
-    fun dismissTrackingConsent() {
-        _pendingTrackingConsent.value = null
+    fun dismissConsent() {
+        _pendingConsent.value = null
     }
 
-    suspend fun installWithTrackingConsent(manifest: AddonManifest): AddAddonResult {
-        _pendingTrackingConsent.value = null
+    suspend fun installWithConsent(manifest: AddonManifest): AddAddonResult {
+        _pendingConsent.value = null
         if (isUsingPrimaryAddonsFromSecondaryProfile()) {
             return AddAddonResult.Error(getString(Res.string.profile_primary_addons_required))
         }
@@ -207,7 +207,8 @@ object AddonRepository {
         return installManifest(manifest.transportUrl, manifest)
     }
 
-    suspend fun addAddon(rawUrl: String): AddAddonResult {
+    /** Pass [requireConsent] when the address came from outside the app, such as a link. */
+    suspend fun addAddon(rawUrl: String, requireConsent: Boolean = false): AddAddonResult {
         if (isUsingPrimaryAddonsFromSecondaryProfile()) {
             return AddAddonResult.Error(getString(Res.string.profile_primary_addons_required))
         }
@@ -234,8 +235,8 @@ object AddonRepository {
             return AddAddonResult.Error(error.message ?: getString(Res.string.addon_load_manifest_failed))
         }
 
-        if (manifest.isTrackingAddon) {
-            return AddAddonResult.TrackingConsentRequired(manifest)
+        if (requireConsent || manifest.isTrackingAddon) {
+            return AddAddonResult.ConsentRequired(manifest)
         }
         return installManifest(manifestUrl, manifest)
     }

@@ -27,15 +27,17 @@ and the VPN library for you.
 From the terminal:
 
 ```sh
-export NUVIO_IOS_DISTRIBUTION=full   # leave unset for appstore
 xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
   -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
   -derivedDataPath "$PWD/build/ios-derived-data" CODE_SIGNING_ALLOWED=NO build
 ```
 
-Xcode started from the Dock doesn't see variables exported in a terminal. For a `full` build there,
-quit Xcode, then run `export NUVIO_IOS_DISTRIBUTION=full; open -a Xcode iosApp/iosApp.xcodeproj` and
-confirm in the build log that the VPN and Kotlin steps used it.
+Both build `full`, set by `NUVIO_IOS_DISTRIBUTION` in `iosApp/Configuration/Config.xcconfig`. For an
+App Store build, add `NUVIO_IOS_DISTRIBUTION=appstore` to the `xcodebuild` arguments; an exported
+variable doesn't override the file.
+
+Gradle commands run directly don't read that file. Add `NUVIO_IOS_DISTRIBUTION=full` to
+`local.properties` so they check the same variant.
 
 ## Check a change
 

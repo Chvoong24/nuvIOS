@@ -62,6 +62,8 @@
     <string name="addons_error_enter_url">Enter an addon URL.</string>
     <string name="addons_input_placeholder">Addon URL</string>
     <string name="addons_install_button">Install Addon</string>
+    <string name="addons_link_consent_title">Install addon from link?</string>
+    <string name="addons_link_consent_body">A link wants to install an addon from %1$s. The addon calls itself “%2$s”. Install it only if you trust that address.</string>
     <string name="addons_tracking_consent_title">Tracking addon</string>
     <string name="addons_tracking_consent_body">%1$s is a tracking addon. Nuvio will send it your activity: what you play, pause and stop with the playback position, what you add to or remove from your library, and what you mark as watched or unwatched. This data leaves Nuvio and is handled by the addon's developer and the service it connects to.</string>
     <string name="addons_tracking_consent_checkbox">I agree to share my watch activity and library with this addon</string>

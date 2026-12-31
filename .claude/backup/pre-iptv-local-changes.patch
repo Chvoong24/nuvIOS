@@ -1,0 +1,260 @@
+diff --git a/iosApp/iosApp.xcodeproj/project.pbxproj b/iosApp/iosApp.xcodeproj/project.pbxproj
+index 45f45bb7..6f7806fb 100644
+--- a/iosApp/iosApp.xcodeproj/project.pbxproj
++++ b/iosApp/iosApp.xcodeproj/project.pbxproj
+@@ -7,7 +7,7 @@
+ 	objects = {
+ 
+ /* Begin PBXBuildFile section */
+-		0A1B2C3D4E5F60718293A4BD /* DownloadsWidgetExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4E5F60718293A4B5 /* DownloadsWidgetExtension.appex */; };
++		0A1B2C3D4E5F60718293A4BD /* DownloadsWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4E5F60718293A4B5 /* DownloadsWidgetExtension.appex */; };
+ 		48F16EBC823E83EAAA09C0FE /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 85E7C6938899908633B6C313 /* Foundation.framework */; };
+ 		5204D0325E21B049498DAAAD /* video.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = C03DCA453987565BAD7AB5BA /* video.mp4 */; };
+ 		5950F0BCA7E4790326ACD8ED /* captions.srt in Resources */ = {isa = PBXBuildFile; fileRef = E27F0F006756F30DE4E82AEC /* captions.srt */; };
+@@ -34,15 +34,15 @@
+ /* End PBXContainerItemProxy section */
+ 
+ /* Begin PBXCopyFilesBuildPhase section */
+-		0A1B2C3D4E5F60718293A4BC /* Embed App Extensions */ = {
++		0A1B2C3D4E5F60718293A4BC /* Embed Foundation Extensions */ = {
+ 			isa = PBXCopyFilesBuildPhase;
+ 			buildActionMask = 2147483647;
+ 			dstPath = "";
+ 			dstSubfolderSpec = 13;
+ 			files = (
+-				0A1B2C3D4E5F60718293A4BD /* DownloadsWidgetExtension.appex in Embed App Extensions */,
++				0A1B2C3D4E5F60718293A4BD /* DownloadsWidgetExtension.appex in Embed Foundation Extensions */,
+ 			);
+-			name = "Embed App Extensions";
++			name = "Embed Foundation Extensions";
+ 			runOnlyForDeploymentPostprocessing = 0;
+ 		};
+ /* End PBXCopyFilesBuildPhase section */
+@@ -51,11 +51,11 @@
+ 		07921B4E8F8546BEE682C2FE /* Nuvio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Nuvio.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		0A1B2C3D4E5F60718293A4B5 /* DownloadsWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DownloadsWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		1C2673A436033CC351728D43 /* SubtitlePlaybackTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SubtitlePlaybackTests.swift; sourceTree = "<group>"; };
+-		392AF87E6B301A2EF4CDCAC6 /* styled.ass */ = {isa = PBXFileReference; includeInIndex = 1; path = styled.ass; sourceTree = "<group>"; };
++		392AF87E6B301A2EF4CDCAC6 /* styled.ass */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = styled.ass; sourceTree = "<group>"; };
+ 		75DECEA6A716ACCF256DD05C /* SubtitleTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SubtitleTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		85E7C6938899908633B6C313 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+-		C03DCA453987565BAD7AB5BA /* video.mp4 */ = {isa = PBXFileReference; includeInIndex = 1; path = video.mp4; sourceTree = "<group>"; };
+-		E27F0F006756F30DE4E82AEC /* captions.srt */ = {isa = PBXFileReference; includeInIndex = 1; path = captions.srt; sourceTree = "<group>"; };
++		C03DCA453987565BAD7AB5BA /* video.mp4 */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = file; path = video.mp4; sourceTree = "<group>"; };
++		E27F0F006756F30DE4E82AEC /* captions.srt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = captions.srt; sourceTree = "<group>"; };
+ /* End PBXFileReference section */
+ 
+ /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+@@ -181,7 +181,6 @@
+ 			children = (
+ 				1C2673A436033CC351728D43 /* SubtitlePlaybackTests.swift */,
+ 			);
+-			name = iosAppTests;
+ 			path = iosAppTests;
+ 			sourceTree = "<group>";
+ 		};
+@@ -235,7 +234,7 @@
+ 				8C96BAEBBE1F4269A0BADC2B /* Compile Kotlin Framework */,
+ 				79E42700D221AF24510E3E09 /* Sources */,
+ 				B8D8368DBB6E1F38F403E5AA /* Frameworks */,
+-				0A1B2C3D4E5F60718293A4BC /* Embed App Extensions */,
++				0A1B2C3D4E5F60718293A4BC /* Embed Foundation Extensions */,
+ 				2DAFDB313E32F227766A2072 /* Resources */,
+ 			);
+ 			buildRules = (
+@@ -262,7 +261,7 @@
+ 			attributes = {
+ 				BuildIndependentTargetsInParallel = 1;
+ 				LastSwiftUpdateCheck = 1620;
+-				LastUpgradeCheck = 1620;
++				LastUpgradeCheck = 2720;
+ 				TargetAttributes = {
+ 					0A1B2C3D4E5F60718293A4B8 = {
+ 						CreatedOnToolsVersion = 16.2;
+@@ -438,6 +437,7 @@
+ 				MTL_ENABLE_DEBUG_INFO = NO;
+ 				MTL_FAST_MATH = YES;
+ 				SDKROOT = iphoneos;
++				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+ 				SWIFT_COMPILATION_MODE = wholemodule;
+ 				VALIDATE_PRODUCT = YES;
+ 			};
+@@ -452,7 +452,8 @@
+ 				DEVELOPMENT_TEAM = 8QBDZ766S3;
+ 				GENERATE_INFOPLIST_FILE = NO;
+ 				INFOPLIST_FILE = DownloadsWidgetExtension/Info.plist;
+-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
++				INFOPLIST_KEY_CFBundleDisplayName = Iphone;
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -476,7 +477,8 @@
+ 				DEVELOPMENT_TEAM = 8QBDZ766S3;
+ 				GENERATE_INFOPLIST_FILE = NO;
+ 				INFOPLIST_FILE = DownloadsWidgetExtension/Info.plist;
+-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
++				INFOPLIST_KEY_CFBundleDisplayName = Iphone;
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -501,7 +503,7 @@
+ 					"$(BUILT_PRODUCTS_DIR)",
+ 				);
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -521,14 +523,7 @@
+ 		3BEA88C53B91734AEB44313E /* Release */ = {
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+-				ARCHS = arm64;
+-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (
+-					AppIconArcticBlue,
+-					AppIconEmerald,
+-					AppIconRoseGold,
+-					AppIconCopper,
+-					AppIconGraphite,
+-				);
++				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconArcticBlue AppIconEmerald AppIconRoseGold AppIconCopper AppIconGraphite";
+ 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+@@ -539,11 +534,15 @@
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = iosApp/Info.plist;
++				INFOPLIST_KEY_CFBundleDisplayName = Nuvio;
++				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
++				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Nuvio connects to media servers on your local network.";
+ 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+ 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+ 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = NO;
+-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
++				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait";
++				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -563,14 +562,7 @@
+ 		4322E267F98B668D798FAEEE /* Debug */ = {
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+-				ARCHS = arm64;
+-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (
+-					AppIconArcticBlue,
+-					AppIconEmerald,
+-					AppIconRoseGold,
+-					AppIconCopper,
+-					AppIconGraphite,
+-				);
++				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconArcticBlue AppIconEmerald AppIconRoseGold AppIconCopper AppIconGraphite";
+ 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+@@ -581,11 +573,15 @@
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = iosApp/Info.plist;
++				INFOPLIST_KEY_CFBundleDisplayName = Nuvio;
++				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
++				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Nuvio connects to media servers on your local network.";
+ 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+ 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+ 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = NO;
+-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
++				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait";
++				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+@@ -662,6 +658,7 @@
+ 				MTL_FAST_MATH = YES;
+ 				ONLY_ACTIVE_ARCH = YES;
+ 				SDKROOT = iphoneos;
++				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+ 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+ 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+ 			};
+@@ -677,7 +674,7 @@
+ 					"$(BUILT_PRODUCTS_DIR)",
+ 				);
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
++				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+diff --git a/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/SubtitleTests.xcscheme b/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/SubtitleTests.xcscheme
+index ccb32da5..ffd0a8e7 100644
+--- a/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/SubtitleTests.xcscheme
++++ b/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/SubtitleTests.xcscheme
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <Scheme
+-   LastUpgradeVersion = "1600"
++   LastUpgradeVersion = "2720"
+    version = "1.3">
+    <BuildAction
+       parallelizeBuildables = "YES"
+diff --git a/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/iosApp.xcscheme b/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/iosApp.xcscheme
+index 9401d693..31d59c81 100644
+--- a/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/iosApp.xcscheme
++++ b/iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/iosApp.xcscheme
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <Scheme
+-   LastUpgradeVersion = "1620"
++   LastUpgradeVersion = "2720"
+    version = "1.7">
+    <BuildAction
+       parallelizeBuildables = "YES"
+diff --git a/iosApp/iosApp/Info.plist b/iosApp/iosApp/Info.plist
+index 43eb48d2..f1b71221 100644
+--- a/iosApp/iosApp/Info.plist
++++ b/iosApp/iosApp/Info.plist
+@@ -47,13 +47,6 @@
+ 			</array>
+ 		</dict>
+ 	</array>
+-	<key>NSLocalNetworkUsageDescription</key>
+-	<string>Nuvio connects to media servers on your local network.</string>
+-	<key>NSAppTransportSecurity</key>
+-	<dict>
+-		<key>NSAllowsArbitraryLoads</key>
+-		<true/>
+-	</dict>
+ 	<key>LSApplicationQueriesSchemes</key>
+ 	<array>
+ 		<string>infuse</string>
+@@ -61,15 +54,16 @@
+ 		<string>outplayer</string>
+ 		<string>open-vidhub</string>
+ 	</array>
+-	<key>UILaunchScreen</key>
+-	<dict/>
++	<key>NSAppTransportSecurity</key>
++	<dict>
++		<key>NSAllowsArbitraryLoads</key>
++		<true/>
++	</dict>
+ 	<key>UIBackgroundModes</key>
+ 	<array>
+ 		<string>audio</string>
+ 	</array>
+-	<key>NSSupportsLiveActivities</key>
+-	<true/>
+-	<key>UIApplicationSupportsIndirectInputEvents</key>
+-	<false/>
++	<key>UILaunchScreen</key>
++	<dict/>
+ </dict>
+ </plist>

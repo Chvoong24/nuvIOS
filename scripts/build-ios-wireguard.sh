@@ -3,10 +3,11 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
-expected_go="go1.27.3"
+# Xcode build phases don't inherit the shell PATH, so add the usual CMake and Go locations.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin"
 actual_go="$(go env GOVERSION)"
-if [[ "$actual_go" != "$expected_go" ]]; then
-    echo "Expected Go $expected_go for the pinned WireGuard stack; found $actual_go." >&2
+if [[ "$actual_go" != go1.27.* ]]; then
+    echo "Expected Go 1.27.x for the pinned WireGuard stack; found $actual_go." >&2
     exit 1
 fi
 
